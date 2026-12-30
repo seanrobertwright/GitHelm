@@ -1,79 +1,99 @@
-# GitHelm
+<div align="center">
 
-**Close your 35 GitHub browser tabs.**  
-GitHelm is a cross-platform native desktop command deck for **Windows, macOS, and Linux** — combining everything `github.com` does with a human-friendly Local Git Workshop, `Git-It` cloud bookmarks, and zero-key subscription AI.
+<img src="docs/assets/githelm-banner.svg" alt="GitHelm — Cross-Platform Crimson Desktop Command Deck for GitHub" width="100%" />
 
-Built on a hybrid **Tauri v2 (Rust + React 19)** + **Blood (`v0.0.26`) Native Engine** architecture.
+<p>
+  <strong>Close your 35 GitHub browser tabs.</strong><br/>
+  Everything <code>github.com</code> does + a Human-First Local Git Workshop + <code>Git-It</code> Bookmarks + Zero-Key Subscription AI — in one blazing native desktop app for Windows, macOS, and Linux.
+</p>
 
----
+<p>
+  <a href="#why-githelm">Why GitHelm</a> ·
+  <a href="#how-it-compares">Comparison</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#chrome-clipper">Chrome Clipper</a> ·
+  <a href="docs/LAUNCH_CHECKLIST.md">Launch Checklist</a>
+</p>
 
-## Why GitHelm Exists
-
-1. **Zero-Tab Split-View Cockpit:** Pin active repositories, issues, and PRs in the command header and click the **Split** button on any tab to view Code and an Issue or PR side-by-side — zero browser tab sprawl.
-2. **Blood-Powered Speed (`<20ms`) + Offline Brain:** Press `Ctrl+K` / `Cmd+K` to fuzzy-jump across cloud repos, local hard-drive projects, issues, PRs, and `Git-It` bookmarks, scored natively by [Blood](https://github.com/anomalyco/blood) with local disk caching when Wi-Fi drops.
-3. **Browse First, Sign In If Needed:** Explore and search all of public GitHub immediately with zero account gate. When you want private repos, notifications, or bookmark sync, connect in **1 click** via:
-   - Auto-detected local **GitHub CLI (`gh`)** session
-   - Auto-imported Windows **`Git-It`** (`%APPDATA%\GitIt\token.bin` DPAPI) credentials
-   - **1-Click Browser Device Code** flow or Personal Access Token (with multi-account switching)
-4. **Zero-Key Subscription AI ($0 Extra API Bills):** Auto-detects the coding subscriptions already signed in on your machine — **Claude (`claude`)**, **OpenAI Codex (`codex`)**, and **Google Antigravity (`agy`)** — plus **GitHub Models** (included free with your GitHub login) and **Local Ollama**. Explains unfamiliar repos in plain English, summarizes 40-file PRs into 3 bullets, diagnoses broken checks, and drafts commit notes.
-5. **Human-First Local Git Workshop:** Scans your project drives (e.g. `E:\Projects`) in milliseconds via direct `.git/HEAD` inspection in Blood. Save snapshots, sync to GitHub, start safe branches, or **Undo Last Save** without terminal jargon — plus 1-click launch into **Antigravity**, **VS Code**, **Terminal**, or **Explorer**.
-6. **Supercharged `Git-It` (`hits.json`) + Chrome Clipper + System Tray:** 100% backward-compatible with `Git-It`'s `hits.json` format, upgraded with **Tags**, **Collections**, **Personal Notes**, **Pins**, a cross-platform **System Tray** launcher, and the bundled Manifest V3 **GitHelm Clipper** browser extension (`extension/`).
+</div>
 
 ---
 
-## Four-Zone Dashboard Anatomy
+## Why GitHelm
 
-- **Two-Tier Smart Side Nav:** Permanent far-left icon rail (`Morning Briefing`, `Smart Inbox`, `Cloud Repos`, `Local Workshop`, `Git-It Hits`, `Pull Requests`, `Issues`, `Gists`, `Explore`, `Settings`) + collapsible contextual repository rail (`Overview & Code`, `Local on This PC`, `Issues`, `Pull Requests`, `Checks Tracker`, `Kanban Board`, `Releases`, `Repo Controls`).
-- **Command Header + Pinned Split Tabs:** Context breadcrumbs, `Ctrl+K` Blood search bar, `Git It! ★` 1-click bookmark toggle, `+ New` creator/cloner, theme toggle (Crimson Dark / Ruby Light), and account switcher.
-- **Customizable Morning Briefing:** Reorder, hide, or expand your home cards (*Continue Local Work*, *Needs Your Attention*, *Latest Git-It Bookmarks*, *Breakout Repos Today*).
-- **28px Live Telemetry Footer:** Active local branch & 1-click sync · `Git-It` & offline cache counter · GitHub API hourly fuel gauge · Blood engine latency (`ms`) · active AI subscription pill.
+1. **Zero-Tab Split-View Cockpit:** Pin active repos, issues, and PRs in the header and drag any tab straight into the window (or click the Split icon) to inspect Code beside an Issue or PR — zero browser tab sprawl.
+2. **Hybrid Tauri v2 + Blood (`v0.0.26`) Native Engine:** Press `Ctrl+K` / `Cmd+K` for sub-millisecond fuzzy search across cloud repos, local projects, issues, PRs, and `Git-It` bookmarks — backed by a local offline cache when Wi-Fi drops.
+3. **Browse First, Sign In in 1 Click:** Explore and search all of public GitHub immediately with no login wall. Connect an account in 1 click via local **`gh` CLI**, Windows **`Git-It` DPAPI import**, **GitHub Browser Device Code**, or a Personal Access Token (with multi-account switching).
+4. **Zero-Key Subscription AI ($0 Extra API Bills):** Auto-detects the coding subscriptions already signed in on your machine — **Claude (`claude`)**, **OpenAI Codex (`codex`)**, and **Google Antigravity (`agy`)** — plus **GitHub Models** (free with your GitHub login) and **Local Ollama**. Explains unfamiliar repos in plain English, turns 40-file PRs into 3 bullets, diagnoses red CI checks, and drafts commit notes & PR descriptions.
+5. **Human-First Local Git Workshop:** Directly scans your project folders via `.git/HEAD` in native Blood (`93` repos in ~60 ms). Save snapshots, sync to GitHub, start safe branches, **Undo Last Save**, or click **Open PR** right after pushing — plus 1-click launch into **Antigravity**, **VS Code**, **Terminal**, or **Explorer**.
+6. **Supercharged `Git-It` Ecosystem:** 100% backward-compatible with `hits.json` (`my-hits` / `my-gits`), upgraded with **Tags**, **Collections**, **Notes**, **Pins**, a cross-platform **Floating Tray Quick-Popup**, **`githelm://` deep links**, and the bundled **GitHelm Clipper** Chrome extension (`extension/`).
 
 ---
 
-## Repository Layout
+## How It Compares
+
+| Capability | `github.com` (Browser) | GitHub Desktop | **GitHelm** |
+|---|:---:|:---:|:---:|
+| Cloud Repos, Code, Issues, PRs, Releases, Gists | Yes | No | **Yes (Native + Offline Cache)** |
+| Local Hard-Drive Git Workshop (Snapshots, Branches, Sync) | No | Yes | **Yes (Human-First + AI Notes)** |
+| Side-by-Side Split View (No 35 Browser Tabs) | No | No | **Yes (Drag Tab or 1-Click)** |
+| `Ctrl+K` Global Search Across Cloud + Local + Bookmarks | No | No | **Yes (Blood Native Engine)** |
+| Smart Triage Inbox (Humans vs. Dependency Bots + `J/K/E`) | No | No | **Yes + Zero-Noise OS Toasts** |
+| Plain-English AI Using Your Existing Claude/Codex/Antigravity CLI | No | No | **Yes ($0 Extra API Keys)** |
+| Interactive Drag-and-Drop Kanban + 1-Click Colored Labels | Slow web UI | No | **Yes** |
+| `Git-It` Cloud Bookmarks + Floating Cross-Platform Tray Popup | No | No | **Yes + Chrome Clipper** |
+
+---
+
+## Architecture
 
 ```text
 GitHelm/
-├── engine/                 # Native Blood (v0.0.26) core: fuzzy search, diff risk analyzer, .git/HEAD scanner
-├── src-tauri/              # Tauri v2 Rust host: auth/DPAPI, GitHub REST API, local Git, Git-It sync, AI CLIs, tray
-├── src/                    # React 19 + TypeScript + Tailwind v4 crimson-dark cockpit UI
+├── engine/                 # Native Blood (v0.0.26) engine: fuzzy search, diff risk analyzer, .git/HEAD scanner
+├── src-tauri/              # Tauri v2 Rust host: DPAPI/gh/OAuth auth, GitHub REST API, local Git, AI CLIs, updater, tray
+├── src/                    # React 19 + TypeScript + Tailwind v4 crimson-dark/ruby-light dashboard + TrayPopup
 ├── extension/              # Upgraded Manifest V3 Chrome Clipper (tags, notes & githelm:// deep links)
-└── docs/SPEC.md            # Product & architecture specification
+└── docs/                   # SPEC.md, LAUNCH_CHECKLIST.md, and SVG brand assets
 ```
 
 ---
 
-## Quickstart (Clean Machine)
+## Quickstart
 
 ### Prerequisites
 - **Node.js 22+** & **pnpm 10+**
 - **Rust 1.85+** (`rustup`)
-- **Blood 0.0.26+** (optional for dev — Rust automatically uses the compiled `githelm-engine` binary when present and includes a built-in fallback)
+- **Blood 0.0.26+** (optional for dev — Rust automatically uses the compiled `githelm-engine` binary when bundled and falls back cleanly otherwise)
 
-### Build & Run
+### Build, Test & Run
 
 ```powershell
 # 1. Install frontend dependencies
 pnpm install
 
-# 2. (Optional) Compile the native Blood engine
+# 2. Compile the native Blood engine (optional if prebuilt)
 Push-Location engine
 blood check && blood lint && blood test
 blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine.exe
 Pop-Location
 
-# 3. Launch GitHelm desktop app in development mode
-pnpm tauri dev
-
-# 4. Run all test suites (Vitest + Rust + Blood)
+# 3. Run all test suites (Vitest + Rust)
 pnpm test
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# 4. Launch in dev mode OR build standalone Windows installers (.msi & -setup.exe)
+pnpm tauri dev
+pnpm tauri build
 ```
 
-### Install the Bundled Chrome Clipper (`extension/`)
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select the `extension/` folder inside `GitHelm`.
-3. Paste a fine-grained GitHub token with **Contents: Read and write** on your `my-hits` (or `my-gits`) private bookmarks repo and click **Test and save**.
+---
+
+## Chrome Clipper
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `extension/`.
+3. Enter a fine-grained GitHub token with **Contents: Read and write** on your `my-hits` (or `my-gits`) repo and click **Test and save**.
+4. Visit any GitHub repo to click **Git It!**, attach **Tags / Collection / Notes**, or click **Open in GitHelm ↗** (`githelm://repo/owner/name`).
 
 ---
 

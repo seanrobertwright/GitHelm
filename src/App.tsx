@@ -17,6 +17,7 @@ import type {
   NotificationItem,
   RepoSection,
   RepoSummary,
+  UpdateCheckResult,
   WorkspaceTab,
 } from './types';
 import { SideNav } from './components/layout/SideNav';
@@ -138,6 +139,7 @@ export default function App() {
   const mainAreaRef = useRef<HTMLElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const chordPrefixAtRef = useRef<number>(0);
 
@@ -206,6 +208,9 @@ export default function App() {
       setAiProviders(boot.ai_providers);
       applyTheme(boot.settings.theme);
       refreshAllData();
+      if (isTauriRuntime()) {
+        api.checkForUpdates().then(setUpdateInfo).catch(() => {});
+      }
     });
   }, []);
 
@@ -568,6 +573,7 @@ export default function App() {
           <SettingsView
             settings={settings}
             aiProviders={aiProviders}
+            updateInfo={updateInfo}
             onSaveSettings={async (next) => {
               const saved = await api.updateSettings(next);
               setSettings(saved);
@@ -579,6 +585,7 @@ export default function App() {
               setAiProviders(list);
               await refreshTelemetry();
             }}
+            onUpdateInfoChange={setUpdateInfo}
           />
         );
     }
@@ -728,6 +735,7 @@ export default function App() {
         gitItHitsCount={gitItHits.length}
         gitItRepoName={settings.git_it_repo || 'my-hits'}
         syncingLocal={syncingLocal}
+        updateInfo={updateInfo}
         onSyncActiveLocal={async () => {
           if (!activeLocalForFooter) return;
           setSyncingLocal(true);
