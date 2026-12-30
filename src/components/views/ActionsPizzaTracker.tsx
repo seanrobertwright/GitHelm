@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, ExternalLink, Loader2, RotateCw, Sparkles, XCircle } from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
 import type { WorkflowJobItem, WorkflowRunItem } from '../../types';
+import { MarkdownView } from '../common/MarkdownView';
 
 interface ActionsPizzaTrackerProps {
   owner: string;
@@ -201,8 +202,8 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
                 </div>
 
                 {aiDiagnosis && (
-                  <div className="mt-3 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] p-3 text-xs whitespace-pre-wrap text-[var(--gh-text)]">
-                    {aiDiagnosis}
+                  <div className="mt-3 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] p-3.5 text-xs">
+                    <MarkdownView content={aiDiagnosis} />
                   </div>
                 )}
 

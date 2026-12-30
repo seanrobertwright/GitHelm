@@ -6,11 +6,15 @@ import {
   GitMerge,
   GitPullRequest,
   MessageSquarePlus,
+  Plus,
   Rows3,
   Sparkles,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { IssueItem, PrBundle, PrFileDiff } from '../../types';
+import { MarkdownView, highlightCodeHtml } from '../common/MarkdownView';
+import { inferLanguageFromFilename } from '../common/CodeView';
+import { CreatePrModal } from '../modals/CreatePrModal';
 
 interface PrReviewPanelProps {
   owner: string;
@@ -91,6 +95,7 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
   const [inlineComment, setInlineComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [createPrOpen, setCreatePrOpen] = useState(false);
 
   const loadList = () => {
     api
@@ -167,7 +172,18 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
           <span className="text-xs font-bold uppercase tracking-wider text-[var(--gh-text)]">
             Pull Requests ({prs.length})
           </span>
-          <div className="flex gap-1 text-[11px]">
+          <div className="flex items-center gap-1 text-[11px]">
+            {signedIn && (
+              <button
+                type="button"
+                onClick={() => setCreatePrOpen(true)}
+                title="Open new Pull Request"
+                className="flex items-center gap-0.5 rounded bg-[var(--gh-accent)] px-2 py-0.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>New</span>
+              </button>
+            )}
             {(['open', 'closed'] as const).map((st) => (
               <button
                 key={st}
@@ -288,7 +304,7 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
                     </span>
                   )}
                 </div>
-                <div className="whitespace-pre-wrap leading-relaxed text-[var(--gh-muted)]">{aiSummary}</div>
+                <MarkdownView content={aiSummary} />
               </div>
             )}
 
@@ -409,12 +425,18 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
                             {row.leftNum ?? ''}
                           </td>
                           <td
-                            className={`w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
-                              row.kind === 'del' ? 'bg-red-500/15 text-red-300' : 'text-[var(--gh-muted)]'
+                            className={`hljs w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
+                              row.kind === 'del' ? 'bg-red-500/15' : ''
                             }`}
-                          >
-                            {row.leftText}
-                          </td>
+                            dangerouslySetInnerHTML={{
+                              __html: row.leftText
+                                ? highlightCodeHtml(
+                                    row.leftText,
+                                    inferLanguageFromFilename(selectedFile.filename),
+                                  )
+                                : ' ',
+                            }}
+                          />
                           <td className="tabular-nums w-10 select-none border-l border-[var(--gh-border)] px-2 text-right text-[10px] text-[var(--gh-subtle)]">
                             {row.rightNum ? (
                               <button
@@ -432,14 +454,18 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
                             )}
                           </td>
                           <td
-                            className={`w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
-                              row.kind === 'add'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'text-[var(--gh-muted)]'
+                            className={`hljs w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
+                              row.kind === 'add' ? 'bg-emerald-500/15' : ''
                             }`}
-                          >
-                            {row.rightText}
-                          </td>
+                            dangerouslySetInnerHTML={{
+                              __html: row.rightText
+                                ? highlightCodeHtml(
+                                    row.rightText,
+                                    inferLanguageFromFilename(selectedFile.filename),
+                                  )
+                                : ' ',
+                            }}
+                          />
                         </tr>
                       ),
                     )}
@@ -497,6 +523,17 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
           </div>
         </div>
       )}
+
+      <CreatePrModal
+        open={createPrOpen}
+        repoFullName={`${owner}/${repo}`}
+        defaultHeadBranch=""
+        onClose={() => setCreatePrOpen(false)}
+        onCreated={(created) => {
+          setPrs((prev) => [created, ...prev]);
+          setSelectedPrNum(created.number);
+        }}
+      />
     </div>
   );
 }

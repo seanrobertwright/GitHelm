@@ -203,6 +203,7 @@ export default function App() {
 
     let unlistenPalette: (() => void) | null = null;
     let unlistenNav: (() => void) | null = null;
+    let unlistenOpenRepo: (() => void) | null = null;
     if (isTauriRuntime()) {
       listen('githelm://open-palette', () => setPaletteOpen(true)).then((fn) => {
         unlistenPalette = fn;
@@ -212,12 +213,18 @@ export default function App() {
       }).then((fn) => {
         unlistenNav = fn;
       });
+      listen<string>('githelm://open-repo', (ev) => {
+        if (ev.payload) openRepoTab(ev.payload);
+      }).then((fn) => {
+        unlistenOpenRepo = fn;
+      });
     }
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       unlistenPalette?.();
       unlistenNav?.();
+      unlistenOpenRepo?.();
     };
   }, []);
 

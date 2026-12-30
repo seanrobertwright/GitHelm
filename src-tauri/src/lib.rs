@@ -19,8 +19,9 @@ use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
+use tauri_plugin_deep_link::DeepLinkExt;
 
 pub struct AppState {
     pub active_login: Mutex<Option<String>>,
@@ -684,6 +685,62 @@ async fn merge_pull_request(
 }
 
 #[tauri::command]
+async fn create_pull_request(
+    owner: String,
+    repo: String,
+    title: String,
+    body: String,
+    head: String,
+    base: String,
+    draft: bool,
+    state: State<'_, AppState>,
+) -> Result<IssueItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to open a Pull Request.".to_string())?;
+    state
+        .github
+        .create_pr(&owner, &repo, &title, &body, &head, &base, draft, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn open_repo_from_tray(full_name: String, app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+        let _ = main.emit("githelm://open-repo", full_name);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_tray_popup(app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_main_from_tray(room: Option<String>, app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+        if let Some(r) = room {
+            let _ = main.emit("githelm://navigate", r);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_actions_runs(
     owner: String,
     repo: String,
@@ -994,18 +1051,96 @@ async fn ask_githelm_ai(
     }))
 }
 
+pub fn parse_githelm_deep_link(raw_url: &str) -> Option<(String, String)> {
+    let trimmed = raw_url.trim();
+    let rest = trimmed
+        .strip_prefix("githelm://")
+        .or_else(|| trimmed.strip_prefix("GITHELM://"))?;
+    let clean = rest.trim_matches('/');
+    if let Some(slug) = clean.strip_prefix("repo/") {
+        let parts: Vec<&str> = slug.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() >= 2 {
+            return Some(("repo".to_string(), format!("{}/{}", parts[0], parts[1])));
+        }
+    }
+    match clean.to_ascii_lowercase().as_str() {
+        "hits" | "git-it" => Some(("room".to_string(), "git-it".to_string())),
+        "inbox" => Some(("room".to_string(), "inbox".to_string())),
+        "local" => Some(("room".to_string(), "local".to_string())),
+        "search" | "palette" => Some(("palette".to_string(), String::new())),
+        _ => None,
+    }
+}
+
+fn dispatch_deep_link(app: &AppHandle, raw_url: &str) {
+    let Some((kind, payload)) = parse_githelm_deep_link(raw_url) else {
+        return;
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        match kind.as_str() {
+            "repo" => {
+                let _ = w.emit("githelm://open-repo", payload);
+            }
+            "room" => {
+                let _ = w.emit("githelm://navigate", payload);
+            }
+            "palette" => {
+                let _ = w.emit("githelm://open-palette", ());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn toggle_tray_popup(app: &AppHandle) {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        if popup.is_visible().unwrap_or(false) {
+            let _ = popup.hide();
+        } else {
+            let _ = popup.show();
+            let _ = popup.set_focus();
+            let _ = popup.emit("githelm://tray-refresh", ());
+        }
+        return;
+    }
+
+    if let Ok(popup) = WebviewWindowBuilder::new(
+        app,
+        "tray-popup",
+        WebviewUrl::App("index.html?mode=tray".into()),
+    )
+    .title("GitHelm Quick Hits")
+    .inner_size(430.0, 520.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .center()
+    .build()
+    {
+        let _ = popup.show();
+        let _ = popup.set_focus();
+    }
+}
+
 fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let open_item = MenuItem::with_id(app, "open", "Open GitHelm Command Deck", true, None::<&str>)?;
+    let popup_item = MenuItem::with_id(app, "popup", "Quick Git-It Popup", true, None::<&str>)?;
     let search_item = MenuItem::with_id(app, "search", "Jump / Search (Ctrl+K)", true, None::<&str>)?;
     let hits_item = MenuItem::with_id(app, "hits", "Git-It Bookmarks (my-hits)", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit GitHelm", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&open_item, &search_item, &hits_item, &sep, &quit_item])?;
+    let menu = Menu::with_items(
+        app,
+        &[&open_item, &popup_item, &search_item, &hits_item, &sep, &quit_item],
+    )?;
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("GitHelm — GitHub Command Deck")
+        .tooltip("GitHelm — Left-click for Git-It Quick Hits")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => {
                 if let Some(w) = app.get_webview_window("main") {
@@ -1013,6 +1148,7 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                     let _ = w.set_focus();
                 }
             }
+            "popup" => toggle_tray_popup(app),
             "search" => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
@@ -1039,11 +1175,7 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                toggle_tray_popup(tray.app_handle());
             }
         });
 
@@ -1059,9 +1191,22 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .manage(AppState::new())
         .setup(|app| {
             let _ = setup_system_tray(app.handle());
+            let handle = app.handle().clone();
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for u in urls {
+                    dispatch_deep_link(&handle, u.as_str());
+                }
+            }
+            let listener_handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for u in event.urls() {
+                    dispatch_deep_link(&listener_handle, u.as_str());
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1098,6 +1243,10 @@ pub fn run() {
             review_pull_request,
             comment_on_pr_line,
             merge_pull_request,
+            create_pull_request,
+            open_repo_from_tray,
+            hide_tray_popup,
+            open_main_from_tray,
             list_actions_runs,
             get_actions_jobs,
             rerun_actions_workflow,
@@ -1205,5 +1354,22 @@ mod tests {
             ),
             "human"
         );
+    }
+
+    #[test]
+    fn parses_githelm_deep_link_urls() {
+        assert_eq!(
+            parse_githelm_deep_link("githelm://repo/seanrobertwright/GitHelm"),
+            Some(("repo".to_string(), "seanrobertwright/GitHelm".to_string()))
+        );
+        assert_eq!(
+            parse_githelm_deep_link("githelm://hits"),
+            Some(("room".to_string(), "git-it".to_string()))
+        );
+        assert_eq!(
+            parse_githelm_deep_link("githelm://search"),
+            Some(("palette".to_string(), String::new()))
+        );
+        assert_eq!(parse_githelm_deep_link("https://example.com"), None);
     }
 }
