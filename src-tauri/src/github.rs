@@ -758,6 +758,36 @@ impl GitHubApi {
         Ok(str_field(&val, "message"))
     }
 
+    pub async fn create_pr(
+        &self,
+        owner: &str,
+        repo: &str,
+        title: &str,
+        body: &str,
+        head: &str,
+        base: &str,
+        draft: bool,
+        token: &str,
+    ) -> Result<IssueItem, String> {
+        let val = self
+            .request_json(
+                Method::POST,
+                &format!("/repos/{owner}/{repo}/pulls"),
+                Some(token),
+                Some(serde_json::json!({
+                    "title": title.trim(),
+                    "body": body,
+                    "head": head.trim(),
+                    "base": if base.trim().is_empty() { "main" } else { base.trim() },
+                    "draft": draft
+                })),
+            )
+            .await?;
+        let mut item = parse_issue(&val, &format!("{owner}/{repo}"));
+        item.is_pr = true;
+        Ok(item)
+    }
+
     pub async fn list_workflow_runs(
         &self,
         owner: &str,

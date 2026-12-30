@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseSideBySidePatch } from './components/views/PrReviewPanel';
 import { toggleSplitSelection } from './App';
+import { inferLanguageFromFilename } from './components/common/CodeView';
+import { highlightCodeHtml } from './components/common/MarkdownView';
 
 describe('GitHelm UI helpers', () => {
   it('parses unified patches into aligned side-by-side line numbers', () => {
@@ -25,5 +27,12 @@ describe('GitHelm UI helpers', () => {
     expect(toggleSplitSelection(null, 'room:home', 'room:home')).toBeNull();
     expect(toggleSplitSelection(null, 'repo:anomalyco/blood', 'room:home')).toBe('repo:anomalyco/blood');
     expect(toggleSplitSelection('repo:anomalyco/blood', 'repo:anomalyco/blood', 'room:home')).toBeNull();
+  });
+
+  it('infers syntax languages including Blood and highlights code tokens', () => {
+    expect(inferLanguageFromFilename('search.blood')).toBe('rust');
+    expect(inferLanguageFromFilename('App.tsx')).toBe('typescript');
+    const html = highlightCodeHtml('pub fn main() -> u8 { 0 }', 'blood');
+    expect(html).toContain('hljs-keyword');
   });
 });

@@ -29,6 +29,8 @@ import type {
 import { PrReviewPanel } from './PrReviewPanel';
 import { ActionsPizzaTracker } from './ActionsPizzaTracker';
 import { LocalWorkshopView } from './LocalWorkshopView';
+import { MarkdownView } from '../common/MarkdownView';
+import { CodeView } from '../common/CodeView';
 
 interface RepoWorkspaceViewProps {
   fullName: string;
@@ -55,6 +57,7 @@ export function RepoWorkspaceView({
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [openFile, setOpenFile] = useState<CloudFileContent | null>(null);
   const [editingCloudFile, setEditingCloudFile] = useState(false);
+  const [showRawMarkdown, setShowRawMarkdown] = useState(false);
   const [cloudDraft, setCloudDraft] = useState('');
   const [cloudCommitMsg, setCloudCommitMsg] = useState('');
   const [aiRepoExplain, setAiRepoExplain] = useState<string | null>(null);
@@ -248,7 +251,7 @@ export function RepoWorkspaceView({
       {aiRepoExplain && (
         <div className="mx-6 mt-4 rounded-xl border border-[var(--gh-accent-border)] bg-[var(--gh-surface)] p-4 text-xs">
           <div className="mb-1 font-bold text-[var(--gh-accent)]">Plain-English Repo Guide</div>
-          <div className="whitespace-pre-wrap leading-relaxed text-[var(--gh-text)]">{aiRepoExplain}</div>
+          <MarkdownView content={aiRepoExplain} />
         </div>
       )}
 
@@ -303,16 +306,27 @@ export function RepoWorkspaceView({
               <span className="font-mono font-semibold text-[var(--gh-text)]">
                 {openFile ? openFile.path : 'Select a file'}
               </span>
-              {openFile && signedIn && (
-                <button
-                  type="button"
-                  onClick={() => setEditingCloudFile((v) => !v)}
-                  className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-medium text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
-                >
-                  <Edit3 className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
-                  <span>{editingCloudFile ? 'Cancel Edit' : 'Quick-Edit in Cloud'}</span>
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {openFile && /\.mdx?$/i.test(openFile.name) && !editingCloudFile && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRawMarkdown((v) => !v)}
+                    className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-1 text-[11px] font-medium text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                  >
+                    {showRawMarkdown ? 'Rendered' : 'Raw'}
+                  </button>
+                )}
+                {openFile && signedIn && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingCloudFile((v) => !v)}
+                    className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-medium text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                  >
+                    <Edit3 className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                    <span>{editingCloudFile ? 'Cancel Edit' : 'Quick-Edit in Cloud'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {editingCloudFile && openFile ? (
@@ -341,10 +355,16 @@ export function RepoWorkspaceView({
                   </button>
                 </div>
               </div>
+            ) : !openFile ? (
+              <div className="p-8 text-center text-xs text-[var(--gh-subtle)]">
+                Select any file on the left to inspect its contents.
+              </div>
+            ) : /\.mdx?$/i.test(openFile.name) && !showRawMarkdown ? (
+              <div className="max-h-[65vh] overflow-auto p-5">
+                <MarkdownView content={openFile.content} />
+              </div>
             ) : (
-              <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-[var(--gh-text)]">
-                {openFile?.content || 'Select any file on the left to inspect its contents.'}
-              </pre>
+              <CodeView filename={openFile.name} content={openFile.content} />
             )}
           </div>
         </div>
@@ -409,14 +429,14 @@ export function RepoWorkspaceView({
                   )}
                 </div>
 
-                <div className="whitespace-pre-wrap rounded-lg bg-[var(--gh-panel)] p-3 text-[var(--gh-text)]">
-                  {selectedIssue.body || 'No description provided.'}
+                <div className="rounded-lg bg-[var(--gh-panel)] p-4">
+                  <MarkdownView content={selectedIssue.body || '*No description provided.*'} />
                 </div>
 
                 {issueComments.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-[var(--gh-border)] p-3">
-                    <div className="font-semibold text-[var(--gh-muted)]">@{c.user_login}</div>
-                    <div className="mt-1 whitespace-pre-wrap text-[var(--gh-text)]">{c.body}</div>
+                  <div key={c.id} className="rounded-lg border border-[var(--gh-border)] p-3.5">
+                    <div className="mb-1 font-semibold text-[var(--gh-muted)]">@{c.user_login}</div>
+                    <MarkdownView content={c.body} />
                   </div>
                 ))}
 
@@ -521,9 +541,9 @@ export function RepoWorkspaceView({
                   <span className="text-[11px] text-[var(--gh-subtle)]">{rel.published_at.slice(0, 10)}</span>
                 </div>
                 {rel.body && (
-                  <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded bg-[var(--gh-panel)] p-3 font-sans text-[var(--gh-muted)]">
-                    {rel.body}
-                  </pre>
+                  <div className="mt-2 max-h-64 overflow-y-auto rounded bg-[var(--gh-panel)] p-3.5">
+                    <MarkdownView content={rel.body} />
+                  </div>
                 )}
                 {rel.assets.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2">

@@ -207,6 +207,28 @@ export const api = {
       mergeMethod,
       commitTitle: commitTitle ?? null,
     }),
+  createPr: (
+    owner: string,
+    repo: string,
+    title: string,
+    body: string,
+    head: string,
+    base: string,
+    draft = false,
+  ) =>
+    call<IssueItem>('create_pull_request', {
+      owner,
+      repo,
+      title,
+      body,
+      head,
+      base,
+      draft,
+    }),
+
+  openRepoFromTray: (fullName: string) => call<void>('open_repo_from_tray', { fullName }),
+  hideTrayPopup: () => call<void>('hide_tray_popup'),
+  openMainFromTray: (room?: string) => call<void>('open_main_from_tray', { room: room ?? null }),
 
   listActionsRuns: (owner: string, repo: string) =>
     call<WorkflowRunItem[]>('list_actions_runs', { owner, repo }),

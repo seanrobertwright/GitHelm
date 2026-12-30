@@ -4,6 +4,7 @@ import {
   Code2,
   FolderOpen,
   GitBranch,
+  GitPullRequest,
   HardDrive,
   RefreshCw,
   RotateCcw,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { LocalRepoStatus } from '../../types';
+import { CreatePrModal } from '../modals/CreatePrModal';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -42,6 +44,7 @@ export function LocalWorkshopView({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [createPrOpen, setCreatePrOpen] = useState(false);
 
   useEffect(() => {
     if (!activeRepo) return;
@@ -310,6 +313,20 @@ export function LocalWorkshopView({
                 </span>
               </button>
 
+              {activeRepo.remote_full_name &&
+                activeRepo.branch !== 'main' &&
+                activeRepo.branch !== 'master' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setCreatePrOpen(true)}
+                    className="flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5" />
+                    <span>Open PR</span>
+                  </button>
+                )}
+
               <button
                 type="button"
                 disabled={busy}
@@ -430,6 +447,20 @@ export function LocalWorkshopView({
             </div>
           </div>
         </div>
+      )}
+
+      {activeRepo && activeRepo.remote_full_name && (
+        <CreatePrModal
+          open={createPrOpen}
+          repoFullName={activeRepo.remote_full_name}
+          defaultHeadBranch={activeRepo.branch}
+          localRepoPath={activeRepo.path}
+          onClose={() => setCreatePrOpen(false)}
+          onCreated={(pr) => {
+            setNotice(`Opened Pull Request #${pr.number}: ${pr.title}`);
+            onOpenCloudRepo(activeRepo.remote_full_name!);
+          }}
+        />
       )}
     </div>
   );

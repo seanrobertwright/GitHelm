@@ -2,9 +2,13 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default desktop capabilities for GitHelm",
-  "windows": ["main"],
+  "windows": ["main", "tray-popup"],
   "permissions": [
     "core:default",
-    "opener:default"
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "opener:default",
+    "deep-link:default"
   ]
 }
