@@ -11,6 +11,9 @@ import type {
   CommitDetail,
   CommitSummary,
   DeviceFlowStart,
+  DiscussionComment,
+  DiscussionItem,
+  DiscussionsBundle,
   EngineTelemetry,
   FileEntry,
   GistItem,
@@ -22,12 +25,14 @@ import type {
   NotificationItem,
   PrBundle,
   ReleaseItem,
+  RepoInsightsBundle,
   RepoRefItem,
   RepoSocialState,
   RepoSummary,
   SearchCandidate,
   SearchResponse,
   UserProfileBundle,
+  WikiPage,
   WorkflowJobItem,
   WorkflowRunItem,
 } from '../types';
@@ -364,4 +369,16 @@ export const api = {
   getUserProfile: (username: string) =>
     call<UserProfileBundle>('get_user_profile', { username }),
   searchCode: (query: string) => call<CodeSearchHit[]>('search_github_code', { query }),
+  listDiscussions: (owner: string, repo: string) =>
+    call<DiscussionsBundle>('list_repo_discussions', { owner, repo }),
+  getDiscussionComments: (owner: string, repo: string, number: number) =>
+    call<DiscussionComment[]>('get_discussion_comments', { owner, repo, number }),
+  createDiscussion: (repoNodeId: string, categoryId: string, title: string, body: string) =>
+    call<DiscussionItem>('create_repo_discussion', { repoNodeId, categoryId, title, body }),
+  replyToDiscussion: (discussionId: string, body: string) =>
+    call<DiscussionComment>('reply_to_discussion', { discussionId, body }),
+  getRepoInsights: (owner: string, repo: string) =>
+    call<RepoInsightsBundle>('get_repo_insights', { owner, repo }),
+  listWikiPages: (owner: string, repo: string) =>
+    call<WikiPage[]>('list_wiki_pages', { owner, repo }),
 };

@@ -42,6 +42,9 @@ import type {
 import { PrReviewPanel } from './PrReviewPanel';
 import { ActionsPizzaTracker } from './ActionsPizzaTracker';
 import { LocalWorkshopView } from './LocalWorkshopView';
+import { DiscussionsView } from './DiscussionsView';
+import { WikiView } from './WikiView';
+import { InsightsView } from './InsightsView';
 import { MarkdownView } from '../common/MarkdownView';
 import { CodeView } from '../common/CodeView';
 import { ReactionBar } from '../common/ReactionBar';
@@ -251,6 +254,25 @@ export function RepoWorkspaceView({
         onOpenProfile={onOpenProfile}
       />
     );
+  }
+
+  if (section === 'discussions') {
+    return (
+      <DiscussionsView
+        owner={owner}
+        repo={repo}
+        signedIn={signedIn}
+        onOpenProfile={onOpenProfile}
+      />
+    );
+  }
+
+  if (section === 'wiki') {
+    return <WikiView owner={owner} repo={repo} />;
+  }
+
+  if (section === 'insights') {
+    return <InsightsView owner={owner} repo={repo} onOpenProfile={onOpenProfile} />;
   }
 
   if (section === 'checks') {

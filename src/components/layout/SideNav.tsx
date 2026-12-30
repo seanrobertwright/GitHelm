@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   Activity,
+  BarChart3,
+  BookOpen,
   Bookmark,
   CircleDot,
   Code2,
@@ -13,6 +15,7 @@ import {
   Inbox,
   Kanban,
   LayoutPanelLeft,
+  MessagesSquare,
   Package,
   Settings,
   Sliders,
@@ -56,6 +59,9 @@ const REPO_SECTIONS: Array<{
   { id: 'local-changes', label: 'Local on This PC', hint: 'Snapshots & Sync', icon: HardDrive },
   { id: 'issues', label: 'Issues', hint: 'Bugs & Ideas', icon: CircleDot },
   { id: 'prs', label: 'Pull Requests', hint: 'Side-by-Side Diffs', icon: GitPullRequest },
+  { id: 'discussions', label: 'Discussions', hint: 'Q&A & Community', icon: MessagesSquare },
+  { id: 'wiki', label: 'Wiki Docs', hint: 'Repo Knowledge Base', icon: BookOpen },
+  { id: 'insights', label: 'Insights & Pulse', hint: 'Languages & Contributors', icon: BarChart3 },
   { id: 'checks', label: 'Checks Tracker', hint: 'Automated Runs', icon: Activity },
   { id: 'kanban', label: 'Kanban Board', hint: 'Visual Progress', icon: Kanban },
   { id: 'releases', label: 'Releases', hint: 'Downloads & Tags', icon: Package },

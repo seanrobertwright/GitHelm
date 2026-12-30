@@ -1,9 +1,10 @@
 use crate::models::{
     CheckRunItem, CloudFileContent, CodeSearchHit, CommentItem, CommitDetail, CommitSummary,
-    FileEntry, GistItem, IssueItem, LabelInfo, MilestoneInfo, NotificationItem, PrDetail,
-    PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem, RepoRefItem,
-    RepoSocialState, RepoSummary, UserEventItem, UserProfile, UserProfileBundle, WorkflowJobItem,
-    WorkflowRunItem, WorkflowStepItem,
+    ContributorItem, DiscussionCategory, DiscussionComment, DiscussionItem, DiscussionsBundle,
+    FileEntry, GistItem, IssueItem, LabelInfo, LanguageShare, MilestoneInfo, NotificationItem,
+    PrDetail, PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem,
+    RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserEventItem, UserProfile,
+    UserProfileBundle, WikiPage, WorkflowJobItem, WorkflowRunItem, WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Method, Response};
@@ -1561,6 +1562,426 @@ impl GitHubApi {
                     .collect()
             })
             .unwrap_or_default())
+    }
+
+    async fn graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        token: &str,
+    ) -> Result<Value, String> {
+        let val = self
+            .request_json(
+                Method::POST,
+                "https://api.github.com/graphql",
+                Some(token),
+                Some(serde_json::json!({
+                    "query": query,
+                    "variables": variables,
+                })),
+            )
+            .await?;
+        if let Some(errs) = val["errors"].as_array() {
+            if !errs.is_empty() {
+                let msg = errs
+                    .iter()
+                    .filter_map(|e| e["message"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(format!("GitHub GraphQL error: {msg}"));
+            }
+        }
+        Ok(val["data"].clone())
+    }
+
+    pub async fn list_repo_discussions(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: &str,
+    ) -> Result<DiscussionsBundle, String> {
+        let q = r#"
+          query($owner: String!, $repo: String!) {
+            repository(owner: $owner, name: $repo) {
+              id
+              hasDiscussionsEnabled
+              discussionCategories(first: 20) {
+                nodes { id name emoji }
+              }
+              discussions(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                nodes {
+                  id
+                  number
+                  title
+                  body
+                  url
+                  createdAt
+                  upvoteCount
+                  isAnswered
+                  author { login }
+                  category { name emoji }
+                  comments { totalCount }
+                }
+              }
+            }
+          }
+        "#;
+        let data = self
+            .graphql(
+                q,
+                serde_json::json!({ "owner": owner, "repo": repo }),
+                token,
+            )
+            .await?;
+        let r = &data["repository"];
+        let enabled = r["hasDiscussionsEnabled"].as_bool().unwrap_or(false);
+        let repo_node_id = str_field(r, "id");
+        let categories = r["discussionCategories"]["nodes"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|c| DiscussionCategory {
+                        id: str_field(c, "id"),
+                        name: str_field(c, "name"),
+                        emoji: str_field(c, "emoji"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let discussions = r["discussions"]["nodes"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|d| DiscussionItem {
+                        id: str_field(d, "id"),
+                        number: d["number"].as_u64().unwrap_or(0),
+                        title: str_field(d, "title"),
+                        body: str_field(d, "body"),
+                        author_login: str_field(&d["author"], "login"),
+                        category_name: str_field(&d["category"], "name"),
+                        category_emoji: str_field(&d["category"], "emoji"),
+                        comments_count: d["comments"]["totalCount"].as_u64().unwrap_or(0),
+                        upvote_count: d["upvoteCount"].as_u64().unwrap_or(0),
+                        is_answered: d["isAnswered"].as_bool().unwrap_or(false),
+                        created_at: str_field(d, "createdAt"),
+                        html_url: str_field(d, "url"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(DiscussionsBundle {
+            enabled,
+            repo_node_id,
+            categories,
+            discussions,
+        })
+    }
+
+    pub async fn get_discussion_comments(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        token: &str,
+    ) -> Result<Vec<DiscussionComment>, String> {
+        let q = r#"
+          query($owner: String!, $repo: String!, $number: Int!) {
+            repository(owner: $owner, name: $repo) {
+              discussion(number: $number) {
+                comments(first: 50) {
+                  nodes {
+                    id
+                    body
+                    isAnswer
+                    createdAt
+                    author { login }
+                  }
+                }
+              }
+            }
+          }
+        "#;
+        let data = self
+            .graphql(
+                q,
+                serde_json::json!({ "owner": owner, "repo": repo, "number": number }),
+                token,
+            )
+            .await?;
+        Ok(data["repository"]["discussion"]["comments"]["nodes"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|c| DiscussionComment {
+                        id: str_field(c, "id"),
+                        author_login: str_field(&c["author"], "login"),
+                        body: str_field(c, "body"),
+                        is_answer: c["isAnswer"].as_bool().unwrap_or(false),
+                        created_at: str_field(c, "createdAt"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn create_discussion(
+        &self,
+        repo_node_id: &str,
+        category_id: &str,
+        title: &str,
+        body: &str,
+        token: &str,
+    ) -> Result<DiscussionItem, String> {
+        let q = r#"
+          mutation($repoId: ID!, $catId: ID!, $title: String!, $body: String!) {
+            createDiscussion(input: {
+              repositoryId: $repoId,
+              categoryId: $catId,
+              title: $title,
+              body: $body
+            }) {
+              discussion {
+                id
+                number
+                title
+                body
+                url
+                createdAt
+                upvoteCount
+                isAnswered
+                author { login }
+                category { name emoji }
+                comments { totalCount }
+              }
+            }
+          }
+        "#;
+        let data = self
+            .graphql(
+                q,
+                serde_json::json!({
+                    "repoId": repo_node_id,
+                    "catId": category_id,
+                    "title": title.trim(),
+                    "body": body,
+                }),
+                token,
+            )
+            .await?;
+        let d = &data["createDiscussion"]["discussion"];
+        Ok(DiscussionItem {
+            id: str_field(d, "id"),
+            number: d["number"].as_u64().unwrap_or(0),
+            title: str_field(d, "title"),
+            body: str_field(d, "body"),
+            author_login: str_field(&d["author"], "login"),
+            category_name: str_field(&d["category"], "name"),
+            category_emoji: str_field(&d["category"], "emoji"),
+            comments_count: d["comments"]["totalCount"].as_u64().unwrap_or(0),
+            upvote_count: d["upvoteCount"].as_u64().unwrap_or(0),
+            is_answered: d["isAnswered"].as_bool().unwrap_or(false),
+            created_at: str_field(d, "createdAt"),
+            html_url: str_field(d, "url"),
+        })
+    }
+
+    pub async fn add_discussion_comment(
+        &self,
+        discussion_id: &str,
+        body: &str,
+        token: &str,
+    ) -> Result<DiscussionComment, String> {
+        let q = r#"
+          mutation($discussionId: ID!, $body: String!) {
+            addDiscussionComment(input: {
+              discussionId: $discussionId,
+              body: $body
+            }) {
+              comment {
+                id
+                body
+                isAnswer
+                createdAt
+                author { login }
+              }
+            }
+          }
+        "#;
+        let data = self
+            .graphql(
+                q,
+                serde_json::json!({
+                    "discussionId": discussion_id,
+                    "body": body,
+                }),
+                token,
+            )
+            .await?;
+        let c = &data["addDiscussionComment"]["comment"];
+        Ok(DiscussionComment {
+            id: str_field(c, "id"),
+            author_login: str_field(&c["author"], "login"),
+            body: str_field(c, "body"),
+            is_answer: c["isAnswer"].as_bool().unwrap_or(false),
+            created_at: str_field(c, "createdAt"),
+        })
+    }
+
+    pub async fn get_repo_insights(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<RepoInsightsBundle, String> {
+        let lang_url = format!("/repos/{owner}/{repo}/languages");
+        let contrib_url = format!("/repos/{owner}/{repo}/contributors?per_page=15");
+        let part_url = format!("/repos/{owner}/{repo}/stats/participation");
+        let (lang_res, contrib_res, part_res) = tokio::join!(
+            self.request_json(Method::GET, &lang_url, token, None),
+            self.request_json(Method::GET, &contrib_url, token, None),
+            self.request_json(Method::GET, &part_url, token, None),
+        );
+
+        let mut raw_langs: Vec<(String, u64)> = lang_res
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .map(|obj| {
+                obj.into_iter()
+                    .filter_map(|(k, v)| v.as_u64().map(|b| (k, b)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        raw_langs.sort_by(|a, b| b.1.cmp(&a.1));
+        let total_bytes: u64 = raw_langs.iter().map(|(_, b)| *b).sum();
+        let languages = raw_langs
+            .into_iter()
+            .map(|(name, bytes)| LanguageShare {
+                name,
+                bytes,
+                percent: if total_bytes > 0 {
+                    ((bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                },
+            })
+            .collect();
+
+        let contributors = contrib_res
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                arr.iter()
+                    .map(|c| ContributorItem {
+                        login: str_field(c, "login"),
+                        avatar_url: str_field(c, "avatar_url"),
+                        contributions: c["contributions"].as_u64().unwrap_or(0),
+                        html_url: str_field(c, "html_url"),
+                    })
+                    .filter(|c| !c.login.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let weekly_commits: Vec<u64> = part_res
+            .ok()
+            .and_then(|v| v["all"].as_array().cloned())
+            .map(|arr| {
+                let len = arr.len();
+                let start = len.saturating_sub(12);
+                arr[start..]
+                    .iter()
+                    .map(|x| x.as_u64().unwrap_or(0))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(RepoInsightsBundle {
+            languages,
+            contributors,
+            weekly_commits,
+        })
+    }
+
+    pub async fn fetch_wiki_pages(&self, owner: &str, repo: &str) -> Result<Vec<WikiPage>, String> {
+        let base_dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("GitHelm")
+            .join("wikis");
+        let _ = std::fs::create_dir_all(&base_dir);
+        let safe_name = format!(
+            "{}__{}",
+            owner.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_"),
+            repo.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_")
+        );
+        let wiki_dir = base_dir.join(safe_name);
+        let wiki_url = format!("https://github.com/{owner}/{repo}.wiki.git");
+
+        let ok = if wiki_dir.join(".git").exists() {
+            tokio::process::Command::new("git")
+                .args(["-C", &wiki_dir.to_string_lossy(), "pull", "--ff-only"])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .await
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        } else {
+            let _ = std::fs::remove_dir_all(&wiki_dir);
+            tokio::process::Command::new("git")
+                .args([
+                    "clone",
+                    "--depth",
+                    "1",
+                    &wiki_url,
+                    &wiki_dir.to_string_lossy(),
+                ])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .await
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+
+        if !ok || !wiki_dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut pages = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&wiki_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let filename = entry.file_name().to_string_lossy().to_string();
+                let lo = filename.to_ascii_lowercase();
+                if !(lo.ends_with(".md") || lo.ends_with(".markdown") || lo.ends_with(".txt")) {
+                    continue;
+                }
+                if filename.starts_with('_') {
+                    continue;
+                }
+                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                let slug = filename
+                    .rsplit_once('.')
+                    .map(|(s, _)| s.to_string())
+                    .unwrap_or_else(|| filename.clone());
+                let title = slug.replace('-', " ");
+                pages.push(WikiPage {
+                    slug,
+                    title,
+                    filename,
+                    content,
+                });
+            }
+        }
+        pages.sort_by(|a, b| {
+            let a_home = a.slug.eq_ignore_ascii_case("home");
+            let b_home = b.slug.eq_ignore_ascii_case("home");
+            b_home
+                .cmp(&a_home)
+                .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+        });
+        Ok(pages)
     }
 }
 

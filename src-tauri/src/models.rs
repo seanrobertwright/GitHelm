@@ -508,3 +508,73 @@ pub struct CodeSearchHit {
     pub sha: String,
     pub fragment: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscussionCategory {
+    pub id: String,
+    pub name: String,
+    pub emoji: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscussionItem {
+    pub id: String,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub author_login: String,
+    pub category_name: String,
+    pub category_emoji: String,
+    pub comments_count: u64,
+    pub upvote_count: u64,
+    pub is_answered: bool,
+    pub created_at: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscussionComment {
+    pub id: String,
+    pub author_login: String,
+    pub body: String,
+    pub is_answer: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscussionsBundle {
+    pub enabled: bool,
+    pub repo_node_id: String,
+    pub categories: Vec<DiscussionCategory>,
+    pub discussions: Vec<DiscussionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WikiPage {
+    pub slug: String,
+    pub title: String,
+    pub filename: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanguageShare {
+    pub name: String,
+    pub bytes: u64,
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContributorItem {
+    pub login: String,
+    pub avatar_url: String,
+    pub contributions: u64,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoInsightsBundle {
+    pub languages: Vec<LanguageShare>,
+    pub contributors: Vec<ContributorItem>,
+    pub weekly_commits: Vec<u64>,
+}
