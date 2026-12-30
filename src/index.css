@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+:root {
+  --gh-canvas: #090a0d;
+  --gh-surface: #101217;
+  --gh-panel: #151820;
+  --gh-panel-hover: #1b1f2a;
+  --gh-border: #232734;
+  --gh-accent: #dc2626;
+  --gh-accent-hover: #ef4444;
+  --gh-accent-subtle: rgba(220, 38, 38, 0.14);
+  --gh-accent-border: rgba(220, 38, 38, 0.42);
+  --gh-text: #f3f4f6;
+  --gh-muted: #9ca3af;
+  --gh-subtle: #6b7280;
+}
+
+html.light {
+  --gh-canvas: #f6f7f9;
+  --gh-surface: #ffffff;
+  --gh-panel: #eef0f5;
+  --gh-panel-hover: #e4e8f0;
+  --gh-border: #d5dbe6;
+  --gh-accent: #b91c1c;
+  --gh-accent-hover: #991b1b;
+  --gh-accent-subtle: rgba(185, 28, 28, 0.1);
+  --gh-accent-border: rgba(185, 28, 28, 0.34);
+  --gh-text: #111827;
+  --gh-muted: #4b5563;
+  --gh-subtle: #6b7280;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--gh-canvas);
+  color: var(--gh-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--gh-border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gh-subtle);
+}

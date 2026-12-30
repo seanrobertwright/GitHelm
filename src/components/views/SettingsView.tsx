@@ -1,0 +1,172 @@
+import React, { useState } from 'react';
+import { Bookmark, CheckCircle2, FolderSearch, Save, Sparkles, XCircle } from 'lucide-react';
+import type { AiProviderStatus, AppSettings } from '../../types';
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  aiProviders: AiProviderStatus[];
+  onSaveSettings: (next: AppSettings) => Promise<void>;
+  onRefreshAiProviders: () => Promise<void>;
+}
+
+export function SettingsView({
+  settings,
+  aiProviders,
+  onSaveSettings,
+  onRefreshAiProviders,
+}: SettingsViewProps) {
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [rootsText, setRootsText] = useState(settings.workspace_roots.join('\n'));
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const next: AppSettings = {
+      ...draft,
+      workspace_roots: rootsText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    await onSaveSettings(next);
+    await onRefreshAiProviders();
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 3000);
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="mx-auto max-w-4xl space-y-5 p-6 text-xs">
+      {/* Zero-Key AI Subscriptions Section */}
+      <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="flex items-center gap-2 text-base font-bold text-[var(--gh-text)]">
+              <Sparkles className="h-4 w-4 text-[var(--gh-accent)]" />
+              <span>Zero-Key AI Subscriptions (Claude, Codex, Antigravity & GitHub Models)</span>
+            </h1>
+            <p className="mt-0.5 text-[var(--gh-muted)]">
+              GitHelm uses the coding subscriptions already signed in on your computer — $0 server cost and $0 extra token bills.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRefreshAiProviders()}
+            className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)]"
+          >
+            Re-detect CLIs
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {aiProviders.map((prov) => (
+            <div
+              key={prov.id}
+              className={`flex items-start justify-between rounded-lg border p-3 ${
+                prov.available
+                  ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)]'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-panel)] opacity-75'
+              }`}
+            >
+              <div>
+                <div className="font-semibold text-[var(--gh-text)]">{prov.label}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--gh-muted)]">{prov.detail}</div>
+              </div>
+              {prov.available ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <XCircle className="h-4 w-4 shrink-0 text-[var(--gh-subtle)]" />
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block font-semibold text-[var(--gh-muted)]">Preferred AI Engine</label>
+            <select
+              value={draft.preferred_ai_provider}
+              onChange={(e) => setDraft({ ...draft, preferred_ai_provider: e.target.value })}
+              className="mt-1 w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 text-[var(--gh-text)]"
+            >
+              <option value="auto">Auto (Best Detected Subscription CLI / GitHub Models)</option>
+              <option value="claude_cli">Claude Subscription (`claude` CLI)</option>
+              <option value="codex_cli">OpenAI Codex Subscription (`codex` CLI)</option>
+              <option value="agy_cli">Google Antigravity Subscription (`agy` CLI)</option>
+              <option value="github_models">GitHub Models (Active GitHub Login)</option>
+              <option value="ollama">Local Ollama (Offline)</option>
+              <option value="api_key">Custom OpenAI-Compatible API Key</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-[var(--gh-muted)]">
+              Optional Custom API Key (only if not using subscriptions)
+            </label>
+            <input
+              type="password"
+              value={draft.ai_api_key}
+              onChange={(e) => setDraft({ ...draft, ai_api_key: e.target.value })}
+              placeholder="Leave blank when using Claude / Codex / Antigravity / GitHub Models"
+              className="mt-1 w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 text-[var(--gh-text)]"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Local Workspace Folders */}
+      <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--gh-text)]">
+          <FolderSearch className="h-4 w-4 text-[var(--gh-accent)]" />
+          <span>Local Hard-Drive Project Folders (Scanned by Blood Engine)</span>
+        </h2>
+        <p className="text-[var(--gh-muted)]">One folder path per line (for example: <code>E:\Projects</code>).</p>
+        <textarea
+          rows={3}
+          value={rootsText}
+          onChange={(e) => setRootsText(e.target.value)}
+          className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] p-3 font-mono text-[var(--gh-text)]"
+        />
+      </section>
+
+      {/* Git-It Bookmarks Sync */}
+      <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--gh-text)]">
+          <Bookmark className="h-4 w-4 text-[var(--gh-accent)]" />
+          <span>Git-It Cloud Bookmarks Repository</span>
+        </h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block font-semibold text-[var(--gh-muted)]">
+              Bookmarks Owner (blank = active signed-in user)
+            </label>
+            <input
+              value={draft.git_it_owner}
+              onChange={(e) => setDraft({ ...draft, git_it_owner: e.target.value })}
+              placeholder="seanrobertwright"
+              className="mt-1 w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 text-[var(--gh-text)]"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-[var(--gh-muted)]">Bookmarks Repository Name</label>
+            <input
+              value={draft.git_it_repo}
+              onChange={(e) => setDraft({ ...draft, git_it_repo: e.target.value })}
+              placeholder="my-hits"
+              className="mt-1 w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 text-[var(--gh-text)]"
+            />
+          </div>
+        </div>
+      </section>
+
+      <div className="flex items-center justify-end gap-3">
+        {savedNotice && <span className="font-semibold text-emerald-400">Settings saved!</span>}
+        <button
+          type="submit"
+          className="flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-5 py-2 font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
+        >
+          <Save className="h-4 w-4" />
+          <span>Save All Settings</span>
+        </button>
+      </div>
+    </form>
+  );
+}

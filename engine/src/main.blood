@@ -1,0 +1,101 @@
+namespace githelm_engine
+
+/// Engine health payload returned by `githelm-engine health`.
+@derive(std.Json, Eq, Show)
+pub struct HealthReport {
+    pub ok: bool
+    pub engine: str
+    pub capabilities: Vec<str>
+}
+
+/// Structured CLI error output so Tauri always receives valid JSON.
+@derive(std.Json, Eq, Show)
+pub struct ErrorReport {
+    pub ok: bool
+    pub error: str
+}
+
+priv fn read_payload(args: Vec<str>, arg_idx: u64) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.get_view(arg_idx) is .Some(path_view) {
+        let p = path_view.to_owned()
+        if p != "-" {
+            return std.sys.Fs.read_text(p)?
+        }
+    }
+    std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+}
+
+priv fn write_json_line(body: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$body\n")?
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
+
+    match cmd {
+        "health" => {
+            let rep = HealthReport {
+                ok: true,
+                engine: "blood-0.0.26",
+                capabilities: ["fuzzy-search", "workspace-scan", "diff-stats"],
+            }
+            write_json_line(std.json.encode(rep))?
+            0
+        }
+        "search" => {
+            let raw = read_payload(args, 1)?
+            let req = std.json.decode<SearchQuery>(raw)?
+            let res = run_search(req)
+            write_json_line(std.json.encode(res))?
+            0
+        }
+        "diff-stats" => {
+            let raw = read_payload(args, 1)?
+            let stats = if raw.trim().starts_with("{") {
+                let wrapped = std.json.decode<DiffInput>(raw)?
+                analyze_diff(wrapped.patch)
+            } else {
+                analyze_diff(raw)
+            }
+            write_json_line(std.json.encode(stats))?
+            0
+        }
+        "scan" => {
+            let roots: Vec<str> = []
+            for i in 1..args.len() {
+                roots.push(args[i].clone())
+            }
+            let res = scan_workspace_roots(roots)
+            write_json_line(std.json.encode(res))?
+            0
+        }
+        _ => {
+            let err = ErrorReport {
+                ok: false,
+                error: "unknown command '$cmd' (expected: health | search | diff-stats | scan)",
+            }
+            write_json_line(std.json.encode(err))?
+            2
+        }
+    }
+}
+
+/// Entry point for the GitHelm native Blood core engine.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            dispatch(args)?
+        } catch {
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("githelm-engine: invalid_json")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("githelm-engine: invalid_utf8")
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

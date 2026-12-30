@@ -1,0 +1,281 @@
+use crate::blood_engine::scan_roots_with_blood;
+use crate::models::{LocalFileChange, LocalRepoStatus};
+use std::path::Path;
+use std::process::Stdio;
+use tokio::process::Command;
+
+async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_path)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd.output().await.map_err(|e| format!("git failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+pub fn parse_github_full_name_from_remote(remote_url: &str) -> Option<String> {
+    let trimmed = remote_url.trim().trim_end_matches(".git");
+    let after = if let Some(idx) = trimmed.find("github.com/") {
+        &trimmed[idx + "github.com/".len()..]
+    } else if let Some(idx) = trimmed.find("github.com:") {
+        &trimmed[idx + "github.com:".len()..]
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = after.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        Some(format!("{}/{}", parts[0], parts[1]))
+    } else {
+        None
+    }
+}
+
+pub async fn scan_local_repositories(roots: &[String]) -> (Vec<LocalRepoStatus>, f64, bool) {
+    let (discovered, scan_ms, used_blood) = scan_roots_with_blood(roots).await;
+    let mut results = Vec::with_capacity(discovered.len());
+
+    for repo in discovered {
+        let status_raw = run_git(&repo.path, &["status", "--porcelain=v1", "-b"])
+            .await
+            .unwrap_or_default();
+        let (ahead, behind, changed_files) = parse_porcelain_status(&status_raw);
+        let remote_full_name = run_git(&repo.path, &["remote", "get-url", "origin"])
+            .await
+            .ok()
+            .and_then(|u| parse_github_full_name_from_remote(&u));
+        let last_commit_summary = run_git(&repo.path, &["log", "-1", "--pretty=%s"])
+            .await
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        results.push(LocalRepoStatus {
+            name: repo.name,
+            path: repo.path,
+            branch: repo.branch,
+            detached: repo.detached,
+            remote_full_name,
+            ahead,
+            behind,
+            changed_files,
+            last_commit_summary,
+        });
+    }
+
+    // Sort dirty or unpushed active workspaces to the top, then alphabetical
+    results.sort_by(|a, b| {
+        let a_active = !a.changed_files.is_empty() || a.ahead > 0;
+        let b_active = !b.changed_files.is_empty() || b.ahead > 0;
+        b_active
+            .cmp(&a_active)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    (results, scan_ms, used_blood)
+}
+
+pub fn parse_porcelain_status(raw: &str) -> (u64, u64, Vec<LocalFileChange>) {
+    let mut ahead = 0u64;
+    let mut behind = 0u64;
+    let mut files = Vec::new();
+
+    for (idx, line) in raw.lines().enumerate() {
+        if idx == 0 && line.starts_with("## ") {
+            if let Some(br_start) = line.find('[') {
+                if let Some(br_end) = line[br_start..].find(']') {
+                    let meta = &line[br_start + 1..br_start + br_end];
+                    for part in meta.split(',') {
+                        let p = part.trim();
+                        if let Some(n) = p.strip_prefix("ahead ") {
+                            ahead = n.trim().parse().unwrap_or(0);
+                        } else if let Some(n) = p.strip_prefix("behind ") {
+                            behind = n.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if line.len() < 4 {
+            continue;
+        }
+        let code = &line[0..2];
+        let path = line[3..].trim().to_string();
+        let (status, staged) = match code {
+            "??" => ("Untracked", false),
+            "A " | "AM" => ("Added", true),
+            "M " | "MM" => ("Modified", true),
+            " M" => ("Modified", false),
+            "D " => ("Deleted", true),
+            " D" => ("Deleted", false),
+            "R " => ("Renamed", true),
+            _ => ("Modified", code.as_bytes()[0] != b' '),
+        };
+        files.push(LocalFileChange {
+            path,
+            status: status.to_string(),
+            staged,
+        });
+    }
+
+    (ahead, behind, files)
+}
+
+pub async fn get_local_diff(repo_path: &str, file_path: Option<&str>) -> Result<String, String> {
+    if let Some(fp) = file_path {
+        let unstaged = run_git(repo_path, &["diff", "--", fp]).await.unwrap_or_default();
+        if !unstaged.trim().is_empty() {
+            return Ok(unstaged);
+        }
+        let staged = run_git(repo_path, &["diff", "--cached", "--", fp])
+            .await
+            .unwrap_or_default();
+        if !staged.trim().is_empty() {
+            return Ok(staged);
+        }
+        // Untracked file preview
+        let full = Path::new(repo_path).join(fp);
+        if let Ok(raw) = std::fs::read_to_string(&full) {
+            let mut synth = format!("diff --git a/{fp} b/{fp}\n--- /dev/null\n+++ b/{fp}\n@@ -0,0 +1 @@\n");
+            for l in raw.lines().take(250) {
+                synth.push('+');
+                synth.push_str(l);
+                synth.push('\n');
+            }
+            return Ok(synth);
+        }
+        Ok("No textual diff available.".to_string())
+    } else {
+        let d = run_git(repo_path, &["diff", "HEAD"]).await.unwrap_or_default();
+        Ok(d)
+    }
+}
+
+pub async fn save_snapshot(repo_path: &str, summary: &str) -> Result<String, String> {
+    let msg = summary.trim();
+    if msg.is_empty() {
+        return Err("Enter a short 1-line summary describing what you changed.".to_string());
+    }
+    run_git(repo_path, &["add", "-A"]).await?;
+    run_git(repo_path, &["commit", "-m", msg]).await
+}
+
+pub async fn sync_with_github(repo_path: &str) -> Result<String, String> {
+    let _ = run_git(repo_path, &["pull", "--rebase", "--autostash"]).await;
+    run_git(repo_path, &["push", "-u", "origin", "HEAD"]).await
+}
+
+pub async fn undo_last_save(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["reset", "--soft", "HEAD~1"]).await
+}
+
+pub async fn create_safe_branch(repo_path: &str, branch_name: &str) -> Result<String, String> {
+    let cleaned = branch_name.trim().replace(' ', "-");
+    if cleaned.is_empty() {
+        return Err("Branch name cannot be empty.".to_string());
+    }
+    run_git(repo_path, &["checkout", "-b", &cleaned]).await
+}
+
+pub async fn list_branches(repo_path: &str) -> Result<Vec<String>, String> {
+    let out = run_git(repo_path, &["branch", "--format=%(refname:short)"]).await?;
+    Ok(out
+        .lines()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+pub async fn switch_branch(repo_path: &str, branch_name: &str) -> Result<String, String> {
+    run_git(repo_path, &["checkout", branch_name.trim()]).await
+}
+
+pub async fn discard_file_changes(repo_path: &str, file_path: &str) -> Result<String, String> {
+    if run_git(repo_path, &["checkout", "--", file_path]).await.is_err() {
+        let full = Path::new(repo_path).join(file_path);
+        if full.is_file() {
+            std::fs::remove_file(full).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(format!("Reverted changes to {file_path}"))
+}
+
+pub async fn clone_repository(clone_url: &str, parent_dir: &str) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(parent_dir)
+        .args(["clone", clone_url])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let out = cmd.output().await.map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(format!("Cloned into {parent_dir}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub async fn open_in_external_tool(repo_path: &str, tool: &str) -> Result<(), String> {
+    let mut cmd = match tool {
+        "vscode" => {
+            let mut c = Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
+            c.arg(repo_path);
+            c
+        }
+        "cursor" => {
+            let mut c = Command::new(if cfg!(windows) { "cursor.cmd" } else { "cursor" });
+            c.arg(repo_path);
+            c
+        }
+        "antigravity" => {
+            let mut c = Command::new(if cfg!(windows) { "agy.cmd" } else { "agy" });
+            c.arg(repo_path);
+            c
+        }
+        "terminal" => {
+            if cfg!(windows) {
+                let mut c = Command::new("wt.exe");
+                c.args(["-d", repo_path]);
+                c
+            } else if cfg!(target_os = "macos") {
+                let mut c = Command::new("open");
+                c.args(["-a", "Terminal", repo_path]);
+                c
+            } else {
+                let mut c = Command::new("x-terminal-emulator");
+                c.current_dir(repo_path);
+                c
+            }
+        }
+        _ => {
+            if cfg!(windows) {
+                let mut c = Command::new("explorer.exe");
+                c.arg(repo_path);
+                c
+            } else if cfg!(target_os = "macos") {
+                let mut c = Command::new("open");
+                c.arg(repo_path);
+                c
+            } else {
+                let mut c = Command::new("xdg-open");
+                c.arg(repo_path);
+                c
+            }
+        }
+    };
+    cmd.spawn().map_err(|e| format!("Could not launch {tool}: {e}"))?;
+    Ok(())
+}

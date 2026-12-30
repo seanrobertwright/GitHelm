@@ -1,0 +1,71 @@
+name: Release Cross-Platform Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf clang
+
+      - name: Install Blood & compile native engine (macOS / Linux)
+        if: matrix.platform != 'windows-latest'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          export PATH="$HOME/.blood/bin:$PATH"
+          mkdir -p src-tauri/binaries
+          cd engine && blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine
+
+      - name: Install Blood & compile native engine (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install-blood.ps1"
+          pwsh -File "$env:RUNNER_TEMP\install-blood.ps1" -Version latest
+          $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
+          New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
+          Push-Location engine
+          blood build githelm_engine.main -o "..\src-tauri\binaries\githelm-engine.exe"
+          Pop-Location
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "GitHelm v__VERSION__"
+          releaseBody: "Cross-platform desktop command deck for GitHub (Windows, macOS, Linux)."
+          releaseDraft: true
+          prerelease: false

@@ -1,0 +1,282 @@
+import { invoke } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import type {
+  AccountPublic,
+  AiProviderStatus,
+  AppSettings,
+  BootstrapState,
+  CloudFileContent,
+  CommentItem,
+  DeviceFlowStart,
+  EngineTelemetry,
+  FileEntry,
+  GistItem,
+  GitItDocument,
+  GitItHit,
+  IssueItem,
+  LocalRepoStatus,
+  NotificationItem,
+  PrBundle,
+  ReleaseItem,
+  RepoSummary,
+  SearchCandidate,
+  SearchResponse,
+  WorkflowJobItem,
+  WorkflowRunItem,
+} from '../types';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    throw new Error(`Tauri runtime required for ${cmd}`);
+  }
+  return invoke<T>(cmd, args);
+}
+
+export const api = {
+  getBootstrap: async (): Promise<BootstrapState> => {
+    if (!isTauriRuntime()) {
+      return {
+        accounts: [],
+        active_login: null,
+        settings: {
+          workspace_roots: [],
+          git_it_owner: '',
+          git_it_repo: 'my-hits',
+          oauth_client_id: '178c6fc778ccc68e1d6a',
+          preferred_ai_provider: 'auto',
+          ai_api_key: '',
+          theme: 'dark',
+        },
+        local_auth: {
+          gh_cli_available: false,
+          gh_cli_login: null,
+          git_it_available: false,
+          git_it_owner: null,
+          git_it_repo: null,
+        },
+        ai_providers: [],
+        blood_available: false,
+      };
+    }
+    return call<BootstrapState>('get_bootstrap_state');
+  },
+
+  getTelemetry: async (): Promise<EngineTelemetry> => {
+    if (!isTauriRuntime()) {
+      return {
+        blood_available: false,
+        blood_version: 'Browser Preview',
+        last_search_ms: 0.5,
+        last_scan_ms: 0,
+        offline_cache_entries: 0,
+        offline_last_synced: null,
+        rate_limit: { limit: 60, remaining: 60, reset_epoch: 0 },
+        active_ai_provider: 'Browser Mode',
+      };
+    }
+    return call<EngineTelemetry>('get_telemetry');
+  },
+
+  connectGhCli: () => call<AccountPublic[]>('connect_gh_cli'),
+  connectGitItLocal: () => call<AccountPublic[]>('connect_git_it_local'),
+  loginWithPat: (token: string) => call<AccountPublic[]>('login_with_pat', { token }),
+  beginDeviceFlow: () => call<DeviceFlowStart>('begin_oauth_device_flow'),
+  pollDeviceFlow: (deviceCode: string) =>
+    call<AccountPublic[] | null>('complete_oauth_device_flow', { deviceCode }),
+  switchAccount: (login: string) => call<AccountPublic[]>('switch_active_account', { login }),
+  logoutAccount: (login: string) => call<AccountPublic[]>('logout_account', { login }),
+  updateSettings: (settings: AppSettings) => call<AppSettings>('update_settings', { settings }),
+
+  getMyRepos: () => call<RepoSummary[]>('get_my_repos'),
+  searchRepos: async (query: string): Promise<RepoSummary[]> => {
+    if (!isTauriRuntime()) {
+      const res = await fetch(
+        `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&per_page=20`,
+      );
+      const data = await res.json();
+      return data.items ?? [];
+    }
+    return call<RepoSummary[]>('search_github_repos', { query });
+  },
+  getTrendingRepos: async (language?: string): Promise<RepoSummary[]> => {
+    if (!isTauriRuntime()) {
+      const res = await fetch(
+        'https://api.github.com/search/repositories?q=stars:>500&sort=stars&per_page=12',
+      );
+      const data = await res.json();
+      return data.items ?? [];
+    }
+    return call<RepoSummary[]>('get_trending_repos', { language: language ?? null });
+  },
+  getRepoOverview: (owner: string, repo: string) =>
+    call<RepoSummary>('get_repo_overview', { owner, repo }),
+  listRepoFiles: (owner: string, repo: string, path = '', gitRef?: string) =>
+    call<FileEntry[]>('list_repo_files', { owner, repo, path, gitRef: gitRef ?? null }),
+  readCloudFile: (owner: string, repo: string, path: string) =>
+    call<CloudFileContent>('read_cloud_file', { owner, repo, path }),
+  saveCloudFile: (
+    owner: string,
+    repo: string,
+    path: string,
+    content: string,
+    sha: string | null,
+    commitMessage: string,
+  ) =>
+    call<string>('save_cloud_file_edit', {
+      owner,
+      repo,
+      path,
+      content,
+      sha,
+      commitMessage,
+    }),
+
+  createRepo: (name: string, description: string, isPrivate: boolean) =>
+    call<RepoSummary>('create_github_repo', { name, description, private: isPrivate }),
+  forkRepo: (owner: string, repo: string) =>
+    call<RepoSummary>('fork_github_repo', { owner, repo }),
+  updateRepo: (
+    owner: string,
+    repo: string,
+    opts: { newName?: string; description?: string; private?: boolean },
+  ) =>
+    call<RepoSummary>('update_github_repo', {
+      owner,
+      repo,
+      newName: opts.newName ?? null,
+      description: opts.description ?? null,
+      private: opts.private ?? null,
+    }),
+  deleteRepo: (owner: string, repo: string) =>
+    call<void>('delete_github_repo', { owner, repo }),
+
+  listIssues: (owner: string, repo: string, stateFilter = 'open') =>
+    call<IssueItem[]>('list_issues', { owner, repo, stateFilter }),
+  getAttentionItems: () => call<IssueItem[]>('get_attention_items'),
+  getIssueThread: (owner: string, repo: string, number: number) =>
+    call<CommentItem[]>('get_issue_thread', { owner, repo, number }),
+  createIssue: (owner: string, repo: string, title: string, body: string, labels: string[] = []) =>
+    call<IssueItem>('create_new_issue', { owner, repo, title, body, labels }),
+  postIssueComment: (owner: string, repo: string, number: number, body: string) =>
+    call<CommentItem>('post_issue_comment', { owner, repo, number, body }),
+  toggleIssueState: (owner: string, repo: string, number: number, newState: 'open' | 'closed') =>
+    call<IssueItem>('toggle_issue_state', { owner, repo, number, newState }),
+
+  listPullRequests: (owner: string, repo: string, stateFilter = 'open') =>
+    call<IssueItem[]>('list_pull_requests', { owner, repo, stateFilter }),
+  getPrBundle: (owner: string, repo: string, number: number) =>
+    call<PrBundle>('get_pull_request_bundle', { owner, repo, number }),
+  reviewPr: (
+    owner: string,
+    repo: string,
+    number: number,
+    event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT',
+    body: string,
+  ) => call<void>('review_pull_request', { owner, repo, number, event, body }),
+  commentPrLine: (
+    owner: string,
+    repo: string,
+    number: number,
+    path: string,
+    line: number,
+    body: string,
+  ) => call<void>('comment_on_pr_line', { owner, repo, number, path, line, body }),
+  mergePr: (
+    owner: string,
+    repo: string,
+    number: number,
+    mergeMethod: 'merge' | 'squash' | 'rebase',
+    commitTitle?: string,
+  ) =>
+    call<string>('merge_pull_request', {
+      owner,
+      repo,
+      number,
+      mergeMethod,
+      commitTitle: commitTitle ?? null,
+    }),
+
+  listActionsRuns: (owner: string, repo: string) =>
+    call<WorkflowRunItem[]>('list_actions_runs', { owner, repo }),
+  getActionsJobs: (owner: string, repo: string, runId: number) =>
+    call<WorkflowJobItem[]>('get_actions_jobs', { owner, repo, runId }),
+  rerunWorkflow: (owner: string, repo: string, runId: number) =>
+    call<void>('rerun_actions_workflow', { owner, repo, runId }),
+
+  getNotifications: () => call<NotificationItem[]>('get_inbox_notifications'),
+  archiveNotification: (threadId: string) =>
+    call<void>('archive_notification', { threadId }),
+
+  getReleases: (owner: string, repo: string) =>
+    call<ReleaseItem[]>('get_repo_releases', { owner, repo }),
+  getGists: () => call<GistItem[]>('get_my_gists'),
+  createGist: (filename: string, description: string, content: string, isPublic: boolean) =>
+    call<GistItem>('create_new_gist', { filename, description, content, public: isPublic }),
+
+  getGitItHits: () => call<GitItDocument>('get_git_it_hits'),
+  saveGitItHit: (hit: GitItHit) => call<GitItDocument>('save_git_it_hit', { hit }),
+  deleteGitItHit: (fullName: string) => call<GitItDocument>('delete_git_it_hit', { fullName }),
+
+  scanLocalWorkspace: () => call<LocalRepoStatus[]>('scan_local_workspace'),
+  getLocalDiff: (repoPath: string, filePath?: string) =>
+    call<string>('get_local_repo_diff', { repoPath, filePath: filePath ?? null }),
+  localSaveSnapshot: (repoPath: string, summary: string) =>
+    call<string>('local_save_snapshot', { repoPath, summary }),
+  localSyncGithub: (repoPath: string) => call<string>('local_sync_github', { repoPath }),
+  localUndoLastSave: (repoPath: string) => call<string>('local_undo_last_save', { repoPath }),
+  localCreateBranch: (repoPath: string, branchName: string) =>
+    call<string>('local_create_branch', { repoPath, branchName }),
+  localListBranches: (repoPath: string) => call<string[]>('local_list_branches', { repoPath }),
+  localSwitchBranch: (repoPath: string, branchName: string) =>
+    call<string>('local_switch_branch', { repoPath, branchName }),
+  localDiscardFile: (repoPath: string, filePath: string) =>
+    call<string>('local_discard_file', { repoPath, filePath }),
+  localCloneRepo: (cloneUrl: string, parentDir: string) =>
+    call<string>('local_clone_repo', { cloneUrl, parentDir }),
+  localOpenInTool: (repoPath: string, tool: string) =>
+    call<void>('local_open_in_tool', { repoPath, tool }),
+
+  bloodSearch: async (
+    query: string,
+    items: SearchCandidate[],
+    limit = 25,
+  ): Promise<SearchResponse> => {
+    if (!isTauriRuntime()) {
+      const q = query.trim().toLowerCase();
+      const matches = items
+        .filter((i) => !q || i.title.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q))
+        .slice(0, limit)
+        .map((i, idx) => ({
+          id: i.id,
+          kind: i.kind,
+          title: i.title,
+          subtitle: i.subtitle,
+          score: 1000 - idx,
+        }));
+      return {
+        ok: true,
+        engine: 'browser-fallback',
+        total_scanned: items.length,
+        matches,
+        elapsed_ms: 0.2,
+      };
+    }
+    return call<SearchResponse>('blood_fuzzy_search', { query, limit, items });
+  },
+
+  listAiProviders: () => call<AiProviderStatus[]>('list_ai_providers'),
+  askAi: (prompt: string) =>
+    call<{ answer: string; provider: string }>('ask_githelm_ai', { prompt }),
+};
