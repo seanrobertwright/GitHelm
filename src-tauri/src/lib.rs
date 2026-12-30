@@ -12,8 +12,8 @@ use crate::github::GitHubApi;
 use crate::models::{
     Account, AccountPublic, AiProviderStatus, AppSettings, CloudFileContent, CommentItem,
     DeviceFlowStart, DiffStatsReport, EngineTelemetry, FileEntry, GistItem, GitItDocument,
-    GitItHit, IssueItem, LocalAuthDetection, LocalRepoStatus, NotificationItem, ReleaseItem,
-    RepoSummary, SearchCandidate, SearchResponse, WorkflowJobItem, WorkflowRunItem,
+    GitItHit, IssueItem, LabelInfo, LocalAuthDetection, LocalRepoStatus, NotificationItem,
+    ReleaseItem, RepoSummary, SearchCandidate, SearchResponse, WorkflowJobItem, WorkflowRunItem,
 };
 use std::sync::Mutex;
 use tauri::{
@@ -22,6 +22,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
 
 pub struct AppState {
     pub active_login: Mutex<Option<String>>,
@@ -560,6 +561,55 @@ async fn toggle_issue_state(
         .github
         .set_issue_state(&owner, &repo, number, &new_state, &tok)
         .await
+}
+
+#[tauri::command]
+async fn list_repo_labels(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<LabelInfo>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_labels(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn update_issue_labels(
+    owner: String,
+    repo: String,
+    number: u64,
+    labels: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<IssueItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to update issue labels.".to_string())?;
+    state
+        .github
+        .set_issue_labels(&owner, &repo, number, &labels, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn send_desktop_toast(
+    title: String,
+    body: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let enabled = state
+        .settings
+        .lock()
+        .map(|s| s.desktop_notifications)
+        .unwrap_or(true);
+    if !enabled {
+        return Ok(());
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1192,6 +1242,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
         .setup(|app| {
             let _ = setup_system_tray(app.handle());
@@ -1238,6 +1289,9 @@ pub fn run() {
             create_new_issue,
             post_issue_comment,
             toggle_issue_state,
+            list_repo_labels,
+            update_issue_labels,
+            send_desktop_toast,
             list_pull_requests,
             get_pull_request_bundle,
             review_pull_request,

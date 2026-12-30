@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { api, isTauriRuntime } from './lib/api';
 import type {
@@ -25,6 +25,7 @@ import { FooterTelemetry } from './components/layout/FooterTelemetry';
 import { CommandPalette } from './components/modals/CommandPalette';
 import { AuthModal } from './components/modals/AuthModal';
 import { NewActionModal } from './components/modals/NewActionModal';
+import { ShortcutsModal, resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { MorningBriefingView } from './components/views/MorningBriefingView';
 import { LocalWorkshopView } from './components/views/LocalWorkshopView';
 import { GitItHitsView } from './components/views/GitItHitsView';
@@ -123,8 +124,22 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [newModalOpen, setNewModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [dragTab, setDragTab] = useState<{
+    id: string;
+    title: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+    overSplit: boolean;
+  } | null>(null);
+  const mainAreaRef = useRef<HTMLElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const chordPrefixAtRef = useRef<number>(0);
 
   const activeAccount = accounts.find((a) => a.active) ?? null;
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -172,7 +187,10 @@ export default function App() {
       if (reposRes.status === 'fulfilled') setMyRepos(reposRes.value);
       if (hitsRes.status === 'fulfilled') setGitItHits(hitsRes.value.hits ?? []);
       if (attRes.status === 'fulfilled') setAttentionItems(attRes.value);
-      if (notifRes.status === 'fulfilled') setNotifications(notifRes.value);
+      if (notifRes.status === 'fulfilled') {
+        setNotifications(notifRes.value);
+        for (const n of notifRes.value) seenNotifIdsRef.current.add(n.id);
+      }
       if (gistsRes.status === 'fulfilled') setGists(gistsRes.value);
       await refreshTelemetry();
     } finally {
@@ -191,12 +209,39 @@ export default function App() {
     });
   }, []);
 
-  // Global Ctrl+K / Cmd+K shortcut + System Tray IPC events
+  // Global Ctrl+K / Cmd+K, G-chords, '?' shortcuts overlay, and System Tray IPC events
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      const now = Date.now();
+      if (chordPrefixAtRef.current > 0 && now - chordPrefixAtRef.current < 900) {
+        const room = resolveNavigationChord(e.key);
+        chordPrefixAtRef.current = 0;
+        if (room) {
+          e.preventDefault();
+          openRoomTab(room);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'g') {
+        chordPrefixAtRef.current = now;
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -227,6 +272,74 @@ export default function App() {
       unlistenOpenRepo?.();
     };
   }, []);
+
+  // Live 60-second background polling + zero-noise OS desktop toasts (humans only)
+  useEffect(() => {
+    if (!activeAccount || !isTauriRuntime()) return;
+    const interval = setInterval(async () => {
+      try {
+        const fresh = await api.getNotifications();
+        setNotifications(fresh);
+        if (settings.desktop_notifications !== false) {
+          for (const item of fresh) {
+            if (item.unread && item.bucket !== 'bot' && !seenNotifIdsRef.current.has(item.id)) {
+              seenNotifIdsRef.current.add(item.id);
+              await api.sendDesktopToast(
+                `GitHelm · ${item.repo_full_name}`,
+                `${item.subject_title} (${item.reason})`,
+              );
+            }
+          }
+        }
+        for (const item of fresh) seenNotifIdsRef.current.add(item.id);
+      } catch {
+        // stay quiet while offline
+      }
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, [activeAccount?.login, settings.desktop_notifications]);
+
+  // Pointer-based Drag-to-Split (works reliably on Windows WebView2, macOS & Linux)
+  useEffect(() => {
+    if (!dragTab) return;
+
+    const onMove = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - dragTab.startX, e.clientY - dragTab.startY);
+      const isActive = dragTab.active || dist > 8;
+      let overSplit = false;
+      if (isActive && mainAreaRef.current) {
+        const rect = mainAreaRef.current.getBoundingClientRect();
+        overSplit =
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom &&
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right;
+      }
+      setDragTab((prev) =>
+        prev
+          ? { ...prev, x: e.clientX, y: e.clientY, active: isActive, overSplit }
+          : null,
+      );
+    };
+
+    const onUp = () => {
+      setDragTab((prev) => {
+        if (prev && prev.active && prev.overSplit && prev.id !== activeTabId) {
+          setSplitTabId(prev.id);
+        }
+        return null;
+      });
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [dragTab?.id, dragTab?.active, activeTabId]);
 
   const openRoomTab = (room: GlobalRoom) => {
     const id = `room:${room}`;
@@ -554,10 +667,22 @@ export default function App() {
                 return next;
               });
             }}
+            onStartTabDrag={(id, title, startX, startY) =>
+              setDragTab({
+                id,
+                title,
+                startX,
+                startY,
+                x: startX,
+                y: startY,
+                active: false,
+                overSplit: false,
+              })
+            }
           />
 
-          {/* Main Content Area (Single Pane or Zero-Tab Side-by-Side Split View) */}
-          <main className="flex flex-1 overflow-hidden">
+          {/* Main Content Area (Single Pane or Zero-Tab Side-by-Side Split View + Drag-to-Split) */}
+          <main ref={mainAreaRef} className="relative flex flex-1 overflow-hidden">
             <div
               className={`h-full overflow-y-auto ${
                 splitTab ? 'w-1/2 border-r border-[var(--gh-border)]' : 'w-full'
@@ -571,7 +696,28 @@ export default function App() {
                 {renderTabContent(splitTab)}
               </div>
             )}
+
+            {dragTab?.active && (
+              <div
+                className={`pointer-events-none absolute inset-y-2 right-2 z-30 flex w-1/2 items-center justify-center rounded-xl border-2 border-dashed text-sm font-bold transition ${
+                  dragTab.overSplit
+                    ? 'border-[var(--gh-accent)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                    : 'border-[var(--gh-border)] bg-[var(--gh-surface)]/80 text-[var(--gh-muted)]'
+                }`}
+              >
+                Drop “{dragTab.title}” here for Side-by-Side Split View
+              </div>
+            )}
           </main>
+
+          {dragTab?.active && (
+            <div
+              style={{ left: dragTab.x + 12, top: dragTab.y + 12 }}
+              className="pointer-events-none fixed z-50 rounded-md border border-[var(--gh-accent)] bg-[var(--gh-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--gh-text)] shadow-xl"
+            >
+              Split: {dragTab.title}
+            </div>
+          )}
         </div>
       </div>
 
@@ -648,6 +794,8 @@ export default function App() {
           openRoomTab('local');
         }}
       />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

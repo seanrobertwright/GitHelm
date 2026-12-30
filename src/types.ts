@@ -91,6 +91,7 @@ export interface AppSettings {
   preferred_ai_provider: string;
   ai_api_key: string;
   theme: 'dark' | 'light' | 'system';
+  desktop_notifications?: boolean;
 }
 
 export interface RepoSummary {

@@ -13,6 +13,7 @@ import {
   Save,
   Sparkles,
   Star,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
@@ -21,6 +22,7 @@ import type {
   CommentItem,
   FileEntry,
   IssueItem,
+  LabelInfo,
   LocalRepoStatus,
   ReleaseItem,
   RepoSection,
@@ -63,6 +65,10 @@ export function RepoWorkspaceView({
   const [aiRepoExplain, setAiRepoExplain] = useState<string | null>(null);
 
   const [issues, setIssues] = useState<IssueItem[]>([]);
+  const [repoLabels, setRepoLabels] = useState<LabelInfo[]>([]);
+  const [labelPickerOpen, setLabelPickerOpen] = useState(false);
+  const [draggedIssueNum, setDraggedIssueNum] = useState<number | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<IssueItem | null>(null);
   const [issueComments, setIssueComments] = useState<CommentItem[]>([]);
   const [replyBody, setReplyBody] = useState('');
@@ -122,6 +128,10 @@ export function RepoWorkspaceView({
           if (list.length > 0 && !selectedIssue) setSelectedIssue(list[0]);
         })
         .catch(() => setIssues([]));
+      api
+        .listRepoLabels(owner, repo)
+        .then(setRepoLabels)
+        .catch(() => setRepoLabels([]));
     } else if (section === 'releases') {
       api
         .getReleases(owner, repo)
@@ -415,19 +425,97 @@ export function RepoWorkspaceView({
                     </div>
                   </div>
                   {signedIn && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const next = selectedIssue.state === 'open' ? 'closed' : 'open';
-                        const updated = await api.toggleIssueState(owner, repo, selectedIssue.number, next);
-                        setSelectedIssue(updated);
-                      }}
-                      className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)]"
-                    >
-                      {selectedIssue.state === 'open' ? 'Close Issue' : 'Reopen Issue'}
-                    </button>
+                    <div className="relative flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setLabelPickerOpen((v) => !v)}
+                        className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        <Tag className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                        <span>Labels</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = selectedIssue.state === 'open' ? 'closed' : 'open';
+                          const updated = await api.toggleIssueState(owner, repo, selectedIssue.number, next);
+                          setSelectedIssue(updated);
+                          setIssues((prev) => prev.map((i) => (i.number === updated.number ? updated : i)));
+                        }}
+                        className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)]"
+                      >
+                        {selectedIssue.state === 'open' ? 'Close Issue' : 'Reopen Issue'}
+                      </button>
+
+                      {labelPickerOpen && (
+                        <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-surface)] p-2 shadow-xl">
+                          <div className="mb-1.5 px-1 text-[10px] font-bold uppercase text-[var(--gh-subtle)]">
+                            Toggle Repository Labels
+                          </div>
+                          <div className="max-h-56 space-y-1 overflow-y-auto">
+                            {repoLabels.length === 0 ? (
+                              <div className="px-2 py-2 text-[11px] text-[var(--gh-subtle)]">No labels found.</div>
+                            ) : (
+                              repoLabels.map((lbl) => {
+                                const has = selectedIssue.labels.some((l) => l.name === lbl.name);
+                                return (
+                                  <button
+                                    key={lbl.name}
+                                    type="button"
+                                    onClick={async () => {
+                                      const nextNames = has
+                                        ? selectedIssue.labels.filter((l) => l.name !== lbl.name).map((l) => l.name)
+                                        : [...selectedIssue.labels.map((l) => l.name), lbl.name];
+                                      const updated = await api.updateIssueLabels(
+                                        owner,
+                                        repo,
+                                        selectedIssue.number,
+                                        nextNames,
+                                      );
+                                      setSelectedIssue(updated);
+                                      setIssues((prev) =>
+                                        prev.map((i) => (i.number === updated.number ? updated : i)),
+                                      );
+                                    }}
+                                    className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] ${
+                                      has ? 'bg-[var(--gh-accent-subtle)] font-semibold text-[var(--gh-text)]' : 'hover:bg-[var(--gh-panel)] text-[var(--gh-muted)]'
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-1.5 truncate">
+                                      <span
+                                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                        style={{ backgroundColor: `#${lbl.color || 'dc2626'}` }}
+                                      />
+                                      <span className="truncate">{lbl.name}</span>
+                                    </span>
+                                    {has && <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--gh-accent)]" />}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
+
+                {selectedIssue.labels.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedIssue.labels.map((lbl) => (
+                      <span
+                        key={lbl.name}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-0.5 text-[10px] font-semibold text-[var(--gh-text)]"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: `#${lbl.color || 'dc2626'}` }}
+                        />
+                        {lbl.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 <div className="rounded-lg bg-[var(--gh-panel)] p-4">
                   <MarkdownView content={selectedIssue.body || '*No description provided.*'} />
@@ -469,30 +557,80 @@ export function RepoWorkspaceView({
         </div>
       )}
 
-      {/* SECTION: KANBAN BOARD */}
+      {/* SECTION: INTERACTIVE DRAG-AND-DROP KANBAN BOARD */}
       {section === 'kanban' && (
         <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-3">
           {[
             {
+              id: 'todo' as const,
               title: 'Open / To Do',
               items: issues.filter(
                 (i) => i.state === 'open' && !i.labels.some((l) => /progress|doing|review/i.test(l.name)),
               ),
             },
             {
+              id: 'progress' as const,
               title: 'In Progress / Review',
               items: issues.filter(
                 (i) => i.state === 'open' && i.labels.some((l) => /progress|doing|review/i.test(l.name)),
               ),
             },
             {
+              id: 'done' as const,
               title: 'Done / Closed',
               items: issues.filter((i) => i.state === 'closed'),
             },
           ].map((col) => (
             <div
-              key={col.title}
-              className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3.5"
+              key={col.id}
+              onDragOver={(e) => {
+                if (!signedIn) return;
+                e.preventDefault();
+                setDragOverCol(col.id);
+              }}
+              onDragLeave={() => setDragOverCol(null)}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setDragOverCol(null);
+                if (!signedIn || draggedIssueNum == null) return;
+                const target = issues.find((i) => i.number === draggedIssueNum);
+                setDraggedIssueNum(null);
+                if (!target) return;
+                try {
+                  if (col.id === 'done') {
+                    const updated = await api.toggleIssueState(owner, repo, target.number, 'closed');
+                    setIssues((prev) => prev.map((i) => (i.number === updated.number ? updated : i)));
+                    setStatusMsg(`Moved #${target.number} to Done (closed on GitHub).`);
+                  } else if (col.id === 'progress') {
+                    if (target.state !== 'open') {
+                      await api.toggleIssueState(owner, repo, target.number, 'open');
+                    }
+                    const nextLabels = Array.from(
+                      new Set([...target.labels.map((l) => l.name), 'in progress']),
+                    );
+                    const updated = await api.updateIssueLabels(owner, repo, target.number, nextLabels);
+                    setIssues((prev) => prev.map((i) => (i.number === updated.number ? updated : i)));
+                    setStatusMsg(`Moved #${target.number} to In Progress.`);
+                  } else {
+                    if (target.state !== 'open') {
+                      await api.toggleIssueState(owner, repo, target.number, 'open');
+                    }
+                    const nextLabels = target.labels
+                      .map((l) => l.name)
+                      .filter((n) => !/progress|doing|review/i.test(n));
+                    const updated = await api.updateIssueLabels(owner, repo, target.number, nextLabels);
+                    setIssues((prev) => prev.map((i) => (i.number === updated.number ? updated : i)));
+                    setStatusMsg(`Moved #${target.number} back to Open / To Do.`);
+                  }
+                } catch (err) {
+                  setStatusMsg(String(err));
+                }
+              }}
+              className={`rounded-xl border p-3.5 transition ${
+                dragOverCol === col.id
+                  ? 'border-[var(--gh-accent)] bg-[var(--gh-accent-subtle)]'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-surface)]'
+              }`}
             >
               <div className="mb-3 flex items-center justify-between text-xs font-bold text-[var(--gh-text)]">
                 <span>{col.title}</span>
@@ -501,15 +639,40 @@ export function RepoWorkspaceView({
                 </span>
               </div>
               <div className="space-y-2">
-                {col.items.slice(0, 20).map((item) => (
+                {col.items.slice(0, 25).map((item) => (
                   <div
                     key={item.id}
-                    className="rounded-lg border border-[var(--gh-border)] bg-[var(--gh-panel)] p-2.5 text-xs"
+                    draggable={signedIn}
+                    onDragStart={() => setDraggedIssueNum(item.number)}
+                    onDragEnd={() => {
+                      setDraggedIssueNum(null);
+                      setDragOverCol(null);
+                    }}
+                    title={signedIn ? 'Drag card to another column to update status on GitHub' : undefined}
+                    className={`rounded-lg border border-[var(--gh-border)] bg-[var(--gh-panel)] p-2.5 text-xs transition hover:border-[var(--gh-accent-border)] ${
+                      signedIn ? 'cursor-grab active:cursor-grabbing' : ''
+                    }`}
                   >
                     <div className="font-semibold text-[var(--gh-text)]">
                       #{item.number} {item.title}
                     </div>
-                    <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--gh-subtle)]">
+                    {item.labels.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {item.labels.map((lbl) => (
+                          <span
+                            key={lbl.name}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold text-[var(--gh-muted)] bg-[var(--gh-surface)]"
+                          >
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: `#${lbl.color || 'dc2626'}` }}
+                            />
+                            {lbl.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-[var(--gh-subtle)]">
                       <span>@{item.user_login}</span>
                       {item.state === 'closed' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
                     </div>

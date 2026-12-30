@@ -3,6 +3,7 @@ import { parseSideBySidePatch } from './components/views/PrReviewPanel';
 import { toggleSplitSelection } from './App';
 import { inferLanguageFromFilename } from './components/common/CodeView';
 import { highlightCodeHtml } from './components/common/MarkdownView';
+import { resolveNavigationChord } from './components/modals/ShortcutsModal';
 
 describe('GitHelm UI helpers', () => {
   it('parses unified patches into aligned side-by-side line numbers', () => {
@@ -34,5 +35,13 @@ describe('GitHelm UI helpers', () => {
     expect(inferLanguageFromFilename('App.tsx')).toBe('typescript');
     const html = highlightCodeHtml('pub fn main() -> u8 { 0 }', 'blood');
     expect(html).toContain('hljs-keyword');
+  });
+
+  it('resolves global G-navigation keyboard chords cleanly', () => {
+    expect(resolveNavigationChord('h')).toBe('home');
+    expect(resolveNavigationChord('I')).toBe('inbox');
+    expect(resolveNavigationChord('l')).toBe('local');
+    expect(resolveNavigationChord('b')).toBe('git-it');
+    expect(resolveNavigationChord('z')).toBeNull();
   });
 });

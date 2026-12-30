@@ -542,6 +542,52 @@ impl GitHubApi {
         Ok(parse_issue(&val, &format!("{owner}/{repo}")))
     }
 
+    pub async fn list_repo_labels(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<LabelInfo>, String> {
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/labels?per_page=100"),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|l| LabelInfo {
+                        name: str_field(l, "name"),
+                        color: str_field(l, "color"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn set_issue_labels(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        labels: &[String],
+        token: &str,
+    ) -> Result<IssueItem, String> {
+        let val = self
+            .request_json(
+                Method::PATCH,
+                &format!("/repos/{owner}/{repo}/issues/{number}"),
+                Some(token),
+                Some(serde_json::json!({ "labels": labels })),
+            )
+            .await?;
+        Ok(parse_issue(&val, &format!("{owner}/{repo}")))
+    }
+
     pub async fn list_repo_prs(
         &self,
         owner: &str,

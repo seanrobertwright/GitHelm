@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bot, Check, Inbox, UserCheck } from 'lucide-react';
 import type { NotificationItem } from '../../types';
 
@@ -18,10 +18,34 @@ export function SmartInboxView({
   onOpenSignIn,
 }: SmartInboxViewProps) {
   const [bucket, setBucket] = useState<'human' | 'bot'>('human');
+  const [selectedIdx, setSelectedIdx] = useState(0);
 
   const humans = notifications.filter((n) => n.bucket !== 'bot');
   const bots = notifications.filter((n) => n.bucket === 'bot');
   const shown = bucket === 'human' ? humans : bots;
+
+  useEffect(() => {
+    setSelectedIdx((i) => Math.min(i, Math.max(0, shown.length - 1)));
+  }, [shown.length, bucket]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key.toLowerCase() === 'j') {
+        setSelectedIdx((i) => Math.min(i + 1, Math.max(0, shown.length - 1)));
+      } else if (e.key.toLowerCase() === 'k') {
+        setSelectedIdx((i) => Math.max(0, i - 1));
+      } else if (e.key.toLowerCase() === 'e' && shown[selectedIdx]) {
+        e.preventDefault();
+        onArchive(shown[selectedIdx].id);
+      } else if (e.key === 'Enter' && shown[selectedIdx]) {
+        onOpenRepo(shown[selectedIdx].repo_full_name);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shown, selectedIdx, onArchive, onOpenRepo]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-6">
@@ -81,10 +105,18 @@ export function SmartInboxView({
         </div>
       ) : (
         <div className="space-y-2">
-          {shown.map((item) => (
+          <div className="flex items-center justify-between px-1 text-[11px] text-[var(--gh-subtle)]">
+            <span>Keyboard triage: J / K move · Enter open repo · E mark done</span>
+          </div>
+          {shown.map((item, idx) => (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-3 text-xs transition hover:border-[var(--gh-accent-border)]"
+              onMouseEnter={() => setSelectedIdx(idx)}
+              className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs transition ${
+                idx === selectedIdx
+                  ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)]'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-surface)] hover:border-[var(--gh-accent-border)]'
+              }`}
             >
               <button
                 type="button"

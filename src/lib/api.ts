@@ -173,6 +173,12 @@ export const api = {
     call<CommentItem>('post_issue_comment', { owner, repo, number, body }),
   toggleIssueState: (owner: string, repo: string, number: number, newState: 'open' | 'closed') =>
     call<IssueItem>('toggle_issue_state', { owner, repo, number, newState }),
+  listRepoLabels: (owner: string, repo: string) =>
+    call<Array<{ name: string; color: string }>>('list_repo_labels', { owner, repo }),
+  updateIssueLabels: (owner: string, repo: string, number: number, labels: string[]) =>
+    call<IssueItem>('update_issue_labels', { owner, repo, number, labels }),
+  sendDesktopToast: (title: string, body: string) =>
+    call<void>('send_desktop_toast', { title, body }),
 
   listPullRequests: (owner: string, repo: string, stateFilter = 'open') =>
     call<IssueItem[]>('list_pull_requests', { owner, repo, stateFilter }),
