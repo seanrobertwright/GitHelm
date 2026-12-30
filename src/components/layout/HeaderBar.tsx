@@ -215,7 +215,13 @@ export function HeaderBar({
               key={tab.id}
               role="tab"
               aria-selected={isPrimary}
-              className={`group flex h-6 max-w-56 shrink-0 items-center gap-1.5 rounded px-2 text-[11px] transition ${
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('text/githelm-tab', tab.id);
+                e.dataTransfer.effectAllowed = 'move';
+              }}
+              title="Click to focus, or drag onto the right edge to open Split View"
+              className={`group flex h-6 max-w-56 shrink-0 cursor-grab items-center gap-1.5 rounded px-2 text-[11px] transition active:cursor-grabbing ${
                 isPrimary
                   ? 'bg-[var(--gh-accent-subtle)] font-semibold text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
                   : isSplit

@@ -131,7 +131,7 @@ export function SettingsView({
       <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-3">
         <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--gh-text)]">
           <Bookmark className="h-4 w-4 text-[var(--gh-accent)]" />
-          <span>Git-It Cloud Bookmarks Repository</span>
+          <span>Git-It Cloud Bookmarks & Zero-Noise Alerts</span>
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -155,6 +155,16 @@ export function SettingsView({
             />
           </div>
         </div>
+        <label className="flex items-center gap-2 pt-1 text-[var(--gh-text)]">
+          <input
+            type="checkbox"
+            checked={draft.desktop_notifications !== false}
+            onChange={(e) => setDraft({ ...draft, desktop_notifications: e.target.checked })}
+          />
+          <span>
+            Enable zero-noise desktop toast alerts (polls every 60s; notifies ONLY for human mentions, review requests & broken builds — never dependency bots)
+          </span>
+        </label>
       </section>
 
       <div className="flex items-center justify-end gap-3">

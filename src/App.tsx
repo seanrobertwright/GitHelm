@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { api, isTauriRuntime } from './lib/api';
 import type {
@@ -25,6 +25,7 @@ import { FooterTelemetry } from './components/layout/FooterTelemetry';
 import { CommandPalette } from './components/modals/CommandPalette';
 import { AuthModal } from './components/modals/AuthModal';
 import { NewActionModal } from './components/modals/NewActionModal';
+import { ShortcutsModal, resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { MorningBriefingView } from './components/views/MorningBriefingView';
 import { LocalWorkshopView } from './components/views/LocalWorkshopView';
 import { GitItHitsView } from './components/views/GitItHitsView';
@@ -123,8 +124,12 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [newModalOpen, setNewModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [draggingSplitOver, setDraggingSplitOver] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const chordPrefixAtRef = useRef<number>(0);
 
   const activeAccount = accounts.find((a) => a.active) ?? null;
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -172,7 +177,10 @@ export default function App() {
       if (reposRes.status === 'fulfilled') setMyRepos(reposRes.value);
       if (hitsRes.status === 'fulfilled') setGitItHits(hitsRes.value.hits ?? []);
       if (attRes.status === 'fulfilled') setAttentionItems(attRes.value);
-      if (notifRes.status === 'fulfilled') setNotifications(notifRes.value);
+      if (notifRes.status === 'fulfilled') {
+        setNotifications(notifRes.value);
+        for (const n of notifRes.value) seenNotifIdsRef.current.add(n.id);
+      }
       if (gistsRes.status === 'fulfilled') setGists(gistsRes.value);
       await refreshTelemetry();
     } finally {
@@ -191,12 +199,39 @@ export default function App() {
     });
   }, []);
 
-  // Global Ctrl+K / Cmd+K shortcut + System Tray IPC events
+  // Global Ctrl+K / Cmd+K, G-chords, '?' shortcuts overlay, and System Tray IPC events
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      const now = Date.now();
+      if (chordPrefixAtRef.current > 0 && now - chordPrefixAtRef.current < 900) {
+        const room = resolveNavigationChord(e.key);
+        chordPrefixAtRef.current = 0;
+        if (room) {
+          e.preventDefault();
+          openRoomTab(room);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'g') {
+        chordPrefixAtRef.current = now;
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -227,6 +262,32 @@ export default function App() {
       unlistenOpenRepo?.();
     };
   }, []);
+
+  // Live 60-second background polling + zero-noise OS desktop toasts (humans only)
+  useEffect(() => {
+    if (!activeAccount || !isTauriRuntime()) return;
+    const interval = setInterval(async () => {
+      try {
+        const fresh = await api.getNotifications();
+        setNotifications(fresh);
+        if (settings.desktop_notifications !== false) {
+          for (const item of fresh) {
+            if (item.unread && item.bucket !== 'bot' && !seenNotifIdsRef.current.has(item.id)) {
+              seenNotifIdsRef.current.add(item.id);
+              await api.sendDesktopToast(
+                `GitHelm · ${item.repo_full_name}`,
+                `${item.subject_title} (${item.reason})`,
+              );
+            }
+          }
+        }
+        for (const item of fresh) seenNotifIdsRef.current.add(item.id);
+      } catch {
+        // stay quiet while offline
+      }
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, [activeAccount?.login, settings.desktop_notifications]);
 
   const openRoomTab = (room: GlobalRoom) => {
     const id = `room:${room}`;
@@ -556,8 +617,24 @@ export default function App() {
             }}
           />
 
-          {/* Main Content Area (Single Pane or Zero-Tab Side-by-Side Split View) */}
-          <main className="flex flex-1 overflow-hidden">
+          {/* Main Content Area (Single Pane or Zero-Tab Side-by-Side Split View + Drag-to-Split) */}
+          <main
+            className="relative flex flex-1 overflow-hidden"
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('text/githelm-tab')) {
+                e.preventDefault();
+                setDraggingSplitOver(true);
+              }
+            }}
+            onDragLeave={() => setDraggingSplitOver(false)}
+            onDrop={(e) => {
+              setDraggingSplitOver(false);
+              const tabId = e.dataTransfer.getData('text/githelm-tab');
+              if (tabId && tabId !== activeTab.id) {
+                setSplitTabId(tabId);
+              }
+            }}
+          >
             <div
               className={`h-full overflow-y-auto ${
                 splitTab ? 'w-1/2 border-r border-[var(--gh-border)]' : 'w-full'
@@ -569,6 +646,12 @@ export default function App() {
             {splitTab && (
               <div className="h-full w-1/2 overflow-y-auto bg-[var(--gh-canvas)]">
                 {renderTabContent(splitTab)}
+              </div>
+            )}
+
+            {draggingSplitOver && (
+              <div className="pointer-events-none absolute inset-y-2 right-2 z-30 flex w-1/2 items-center justify-center rounded-xl border-2 border-dashed border-[var(--gh-accent)] bg-[var(--gh-accent-subtle)] text-sm font-bold text-[var(--gh-accent)]">
+                Drop tab here for Side-by-Side Split View
               </div>
             )}
           </main>
@@ -648,6 +731,8 @@ export default function App() {
           openRoomTab('local');
         }}
       />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

@@ -9,6 +9,7 @@
     "core:window:allow-show",
     "core:window:allow-set-focus",
     "opener:default",
-    "deep-link:default"
+    "deep-link:default",
+    "notification:default"
   ]
 }

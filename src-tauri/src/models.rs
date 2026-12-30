@@ -67,6 +67,12 @@ pub struct AppSettings {
     pub preferred_ai_provider: String,
     pub ai_api_key: String,
     pub theme: String,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -89,6 +95,7 @@ impl Default for AppSettings {
             preferred_ai_provider: "auto".to_string(),
             ai_api_key: String::new(),
             theme: "dark".to_string(),
+            desktop_notifications: true,
         }
     }
 }
