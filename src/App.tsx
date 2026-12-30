@@ -125,7 +125,17 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [draggingSplitOver, setDraggingSplitOver] = useState(false);
+  const [dragTab, setDragTab] = useState<{
+    id: string;
+    title: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+    overSplit: boolean;
+  } | null>(null);
+  const mainAreaRef = useRef<HTMLElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
@@ -288,6 +298,48 @@ export default function App() {
     }, 60_000);
     return () => clearInterval(interval);
   }, [activeAccount?.login, settings.desktop_notifications]);
+
+  // Pointer-based Drag-to-Split (works reliably on Windows WebView2, macOS & Linux)
+  useEffect(() => {
+    if (!dragTab) return;
+
+    const onMove = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - dragTab.startX, e.clientY - dragTab.startY);
+      const isActive = dragTab.active || dist > 8;
+      let overSplit = false;
+      if (isActive && mainAreaRef.current) {
+        const rect = mainAreaRef.current.getBoundingClientRect();
+        overSplit =
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom &&
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right;
+      }
+      setDragTab((prev) =>
+        prev
+          ? { ...prev, x: e.clientX, y: e.clientY, active: isActive, overSplit }
+          : null,
+      );
+    };
+
+    const onUp = () => {
+      setDragTab((prev) => {
+        if (prev && prev.active && prev.overSplit && prev.id !== activeTabId) {
+          setSplitTabId(prev.id);
+        }
+        return null;
+      });
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [dragTab?.id, dragTab?.active, activeTabId]);
 
   const openRoomTab = (room: GlobalRoom) => {
     const id = `room:${room}`;
@@ -615,26 +667,22 @@ export default function App() {
                 return next;
               });
             }}
+            onStartTabDrag={(id, title, startX, startY) =>
+              setDragTab({
+                id,
+                title,
+                startX,
+                startY,
+                x: startX,
+                y: startY,
+                active: false,
+                overSplit: false,
+              })
+            }
           />
 
           {/* Main Content Area (Single Pane or Zero-Tab Side-by-Side Split View + Drag-to-Split) */}
-          <main
-            className="relative flex flex-1 overflow-hidden"
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('text/githelm-tab')) {
-                e.preventDefault();
-                setDraggingSplitOver(true);
-              }
-            }}
-            onDragLeave={() => setDraggingSplitOver(false)}
-            onDrop={(e) => {
-              setDraggingSplitOver(false);
-              const tabId = e.dataTransfer.getData('text/githelm-tab');
-              if (tabId && tabId !== activeTab.id) {
-                setSplitTabId(tabId);
-              }
-            }}
-          >
+          <main ref={mainAreaRef} className="relative flex flex-1 overflow-hidden">
             <div
               className={`h-full overflow-y-auto ${
                 splitTab ? 'w-1/2 border-r border-[var(--gh-border)]' : 'w-full'
@@ -649,12 +697,27 @@ export default function App() {
               </div>
             )}
 
-            {draggingSplitOver && (
-              <div className="pointer-events-none absolute inset-y-2 right-2 z-30 flex w-1/2 items-center justify-center rounded-xl border-2 border-dashed border-[var(--gh-accent)] bg-[var(--gh-accent-subtle)] text-sm font-bold text-[var(--gh-accent)]">
-                Drop tab here for Side-by-Side Split View
+            {dragTab?.active && (
+              <div
+                className={`pointer-events-none absolute inset-y-2 right-2 z-30 flex w-1/2 items-center justify-center rounded-xl border-2 border-dashed text-sm font-bold transition ${
+                  dragTab.overSplit
+                    ? 'border-[var(--gh-accent)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                    : 'border-[var(--gh-border)] bg-[var(--gh-surface)]/80 text-[var(--gh-muted)]'
+                }`}
+              >
+                Drop “{dragTab.title}” here for Side-by-Side Split View
               </div>
             )}
           </main>
+
+          {dragTab?.active && (
+            <div
+              style={{ left: dragTab.x + 12, top: dragTab.y + 12 }}
+              className="pointer-events-none fixed z-50 rounded-md border border-[var(--gh-accent)] bg-[var(--gh-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--gh-text)] shadow-xl"
+            >
+              Split: {dragTab.title}
+            </div>
+          )}
         </div>
       </div>
 

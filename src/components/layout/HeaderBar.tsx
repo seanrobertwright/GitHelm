@@ -36,6 +36,7 @@ interface HeaderBarProps {
   onToggleSplitTab: (tabId: string) => void;
   onTogglePinTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onStartTabDrag: (tabId: string, title: string, startX: number, startY: number) => void;
 }
 
 export function HeaderBar({
@@ -59,6 +60,7 @@ export function HeaderBar({
   onToggleSplitTab,
   onTogglePinTab,
   onCloseTab,
+  onStartTabDrag,
 }: HeaderBarProps) {
   const activeAcc = accounts.find((a) => a.active) ?? null;
 
@@ -215,13 +217,18 @@ export function HeaderBar({
               key={tab.id}
               role="tab"
               aria-selected={isPrimary}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData('text/githelm-tab', tab.id);
-                e.dataTransfer.effectAllowed = 'move';
+              onPointerDown={(e) => {
+                if (e.button !== 0 || isPrimary) return;
+                onStartTabDrag(tab.id, tab.title, e.clientX, e.clientY);
               }}
-              title="Click to focus, or drag onto the right edge to open Split View"
-              className={`group flex h-6 max-w-56 shrink-0 cursor-grab items-center gap-1.5 rounded px-2 text-[11px] transition active:cursor-grabbing ${
+              title={
+                isPrimary
+                  ? tab.title
+                  : 'Click to focus, or drag down into the window to open Split View'
+              }
+              className={`group flex h-6 max-w-56 shrink-0 items-center gap-1.5 rounded px-2 text-[11px] transition ${
+                !isPrimary ? 'cursor-grab active:cursor-grabbing' : ''
+              } ${
                 isPrimary
                   ? 'bg-[var(--gh-accent-subtle)] font-semibold text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
                   : isSplit
