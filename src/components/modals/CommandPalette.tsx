@@ -1,7 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Bookmark, Cpu, FolderGit2, Globe, HardDrive, Search, Terminal, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Bookmark,
+  Code2,
+  Cpu,
+  FolderGit2,
+  Globe,
+  HardDrive,
+  Search,
+  Terminal,
+  User,
+  X,
+} from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
+  CodeSearchHit,
   GitItHit,
   GlobalRoom,
   IssueItem,
@@ -20,6 +33,8 @@ interface CommandPaletteProps {
   attentionItems: IssueItem[];
   onClose: () => void;
   onOpenRepo: (fullName: string) => void;
+  onOpenRepoFile: (fullName: string, filePath: string) => void;
+  onOpenProfile: (username: string) => void;
   onNavigateRoom: (room: GlobalRoom) => void;
   onOpenLocalRepo: (repoPath: string) => void;
   onSearchMsUpdate: (ms: number) => void;
@@ -34,12 +49,18 @@ export function CommandPalette({
   attentionItems,
   onClose,
   onOpenRepo,
+  onOpenRepoFile,
+  onOpenProfile,
   onNavigateRoom,
   onOpenLocalRepo,
   onSearchMsUpdate,
 }: CommandPaletteProps) {
+  const [mode, setMode] = useState<'jump' | 'code'>('jump');
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<SearchHit[]>([]);
+  const [codeHits, setCodeHits] = useState<CodeSearchHit[]>([]);
+  const [codeLoading, setCodeLoading] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [engineTag, setEngineTag] = useState('blood-0.0.26');
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -47,11 +68,54 @@ export function CommandPalette({
 
   useEffect(() => {
     if (open) {
+      setMode('jump');
       setQuery('');
+      setCodeHits([]);
+      setCodeError(null);
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [open]);
+
+  const effectiveMode = query.trim().toLowerCase().startsWith('code:') ? 'code' : mode;
+  const codeQuery = query.trim().toLowerCase().startsWith('code:')
+    ? query.trim().slice(5).trim()
+    : query.trim();
+
+  useEffect(() => {
+    if (!open || effectiveMode !== 'code') return;
+    if (codeQuery.length < 2) {
+      setCodeHits([]);
+      setCodeError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setCodeLoading(true);
+      setCodeError(null);
+      api
+        .searchCode(codeQuery)
+        .then((hits) => {
+          if (!cancelled) {
+            setCodeHits(hits);
+            setSelectedIndex(0);
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) {
+            setCodeHits([]);
+            setCodeError(String(e));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setCodeLoading(false);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, effectiveMode, codeQuery]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,6 +192,7 @@ export function CommandPalette({
   if (!open) return null;
 
   const isDirectRepoSlug = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(query.trim());
+  const isDirectUserHandle = /^@[A-Za-z0-9-]+$/.test(query.trim());
 
   const activateHit = (hit: SearchHit) => {
     if (hit.id.startsWith('room:')) {
@@ -146,17 +211,27 @@ export function CommandPalette({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    const activeCount = effectiveMode === 'code' ? codeHits.length : matches.length;
     if (e.key === 'Escape') {
       onClose();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((i) => Math.min(i + 1, Math.max(0, matches.length - 1)));
+      setSelectedIndex((i) => Math.min(i + 1, Math.max(0, activeCount - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (matches[selectedIndex]) {
+      if (effectiveMode === 'code') {
+        const hit = codeHits[selectedIndex];
+        if (hit) {
+          onOpenRepoFile(hit.repo_full_name, hit.path);
+          onClose();
+        }
+      } else if (isDirectUserHandle) {
+        onOpenProfile(query.trim().slice(1));
+        onClose();
+      } else if (matches[selectedIndex]) {
         activateHit(matches[selectedIndex]);
       } else if (isDirectRepoSlug) {
         onOpenRepo(query.trim());
@@ -179,15 +254,47 @@ export function CommandPalette({
         onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-3 border-b border-[var(--gh-border)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--gh-accent)]" />
+          {effectiveMode === 'code' ? (
+            <Code2 className="h-4 w-4 text-[var(--gh-accent)]" />
+          ) : (
+            <Search className="h-4 w-4 text-[var(--gh-accent)]" />
+          )}
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search repos, local folders, issues, Git-It hits — or type owner/repo to open any public repo…"
+            placeholder={
+              effectiveMode === 'code'
+                ? 'Deep GitHub Code Search (e.g. "fn parse_issue repo:seanrobertwright/GitHelm")…'
+                : 'Search repos, local folders, issues, @username, owner/repo, or type code: <query>…'
+            }
             className="flex-1 bg-transparent text-sm text-[var(--gh-text)] placeholder-[var(--gh-subtle)] focus:outline-none"
           />
+          <div className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] p-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setMode('jump')}
+              className={`rounded px-2 py-0.5 font-semibold ${
+                effectiveMode === 'jump'
+                  ? 'bg-[var(--gh-accent)] text-white'
+                  : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              Jump
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('code')}
+              className={`rounded px-2 py-0.5 font-semibold ${
+                effectiveMode === 'code'
+                  ? 'bg-[var(--gh-accent)] text-white'
+                  : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              Code
+            </button>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -199,69 +306,142 @@ export function CommandPalette({
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2">
-          {isDirectRepoSlug && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenRepo(query.trim());
-                onClose();
-              }}
-              className="mb-1 flex w-full items-center justify-between rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-2 text-left text-xs text-[var(--gh-text)]"
-            >
-              <span className="flex items-center gap-2 font-semibold">
-                <Globe className="h-4 w-4 text-[var(--gh-accent)]" />
-                Open GitHub repository “{query.trim()}” directly in GitHelm
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
-            </button>
-          )}
-
-          {matches.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
-              No local matches. Type <code className="text-[var(--gh-text)]">owner/repo</code> (e.g.{' '}
-              <code className="text-[var(--gh-text)]">anomalyco/blood</code>) and press Enter to open any public GitHub repo!
-            </div>
-          ) : (
-            <ul role="listbox" className="space-y-0.5">
-              {matches.map((hit, idx) => {
-                const active = idx === selectedIndex;
-                return (
-                  <li key={hit.id} role="option" aria-selected={active}>
-                    <button
-                      type="button"
-                      onMouseEnter={() => setSelectedIndex(idx)}
-                      onClick={() => activateHit(hit)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition ${
-                        active
-                          ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
-                          : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        {hit.kind === 'git-it' ? (
-                          <Bookmark className="h-4 w-4 shrink-0 text-[var(--gh-accent)]" />
-                        ) : hit.kind === 'local' ? (
-                          <HardDrive className="h-4 w-4 shrink-0 text-emerald-400" />
-                        ) : hit.kind === 'command' ? (
-                          <Terminal className="h-4 w-4 shrink-0 text-amber-400" />
-                        ) : (
-                          <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--gh-subtle)]" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-[var(--gh-text)]">{hit.title}</div>
-                          {hit.subtitle && (
-                            <div className="truncate text-[11px] text-[var(--gh-subtle)]">{hit.subtitle}</div>
-                          )}
+          {effectiveMode === 'code' ? (
+            codeLoading ? (
+              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                Searching GitHub source code for “{codeQuery}”…
+              </div>
+            ) : codeError ? (
+              <div className="p-4 text-center text-xs text-red-400">{codeError}</div>
+            ) : codeHits.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                {codeQuery.length < 2
+                  ? 'Type at least 2 characters to search code across GitHub (Tip: add repo:owner/name to scope it).'
+                  : `No code matches found for “${codeQuery}”.`}
+              </div>
+            ) : (
+              <ul role="listbox" className="space-y-1">
+                {codeHits.map((hit, idx) => {
+                  const active = idx === selectedIndex;
+                  return (
+                    <li key={`${hit.repo_full_name}:${hit.path}:${hit.sha}`} role="option" aria-selected={active}>
+                      <button
+                        type="button"
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={() => {
+                          onOpenRepoFile(hit.repo_full_name, hit.path);
+                          onClose();
+                        }}
+                        className={`flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left text-xs transition ${
+                          active
+                            ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                            : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono font-semibold text-[var(--gh-text)]">
+                            {hit.path}
+                          </span>
+                          <span className="shrink-0 text-[10px] font-semibold text-[var(--gh-accent)]">
+                            {hit.repo_full_name}
+                          </span>
                         </div>
-                      </div>
-                      <span className="shrink-0 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--gh-subtle)]">
-                        {hit.kind}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                        {hit.fragment && (
+                          <pre className="line-clamp-2 overflow-hidden whitespace-pre-wrap rounded bg-[var(--gh-canvas)] px-2 py-1 font-mono text-[10px] text-[var(--gh-subtle)]">
+                            {hit.fragment}
+                          </pre>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : (
+            <>
+              {isDirectUserHandle && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenProfile(query.trim().slice(1));
+                    onClose();
+                  }}
+                  className="mb-1 flex w-full items-center justify-between rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-2 text-left text-xs text-[var(--gh-text)]"
+                >
+                  <span className="flex items-center gap-2 font-semibold">
+                    <User className="h-4 w-4 text-[var(--gh-accent)]" />
+                    Open GitHub profile “{query.trim()}” in GitHelm
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                </button>
+              )}
+
+              {isDirectRepoSlug && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenRepo(query.trim());
+                    onClose();
+                  }}
+                  className="mb-1 flex w-full items-center justify-between rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-2 text-left text-xs text-[var(--gh-text)]"
+                >
+                  <span className="flex items-center gap-2 font-semibold">
+                    <Globe className="h-4 w-4 text-[var(--gh-accent)]" />
+                    Open GitHub repository “{query.trim()}” directly in GitHelm
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                </button>
+              )}
+
+              {matches.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                  No local matches. Type <code className="text-[var(--gh-text)]">owner/repo</code>,{' '}
+                  <code className="text-[var(--gh-text)]">@username</code>, or switch to{' '}
+                  <code className="text-[var(--gh-text)]">Code</code> search!
+                </div>
+              ) : (
+                <ul role="listbox" className="space-y-0.5">
+                  {matches.map((hit, idx) => {
+                    const active = idx === selectedIndex;
+                    return (
+                      <li key={hit.id} role="option" aria-selected={active}>
+                        <button
+                          type="button"
+                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onClick={() => activateHit(hit)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition ${
+                            active
+                              ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                              : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {hit.kind === 'git-it' ? (
+                              <Bookmark className="h-4 w-4 shrink-0 text-[var(--gh-accent)]" />
+                            ) : hit.kind === 'local' ? (
+                              <HardDrive className="h-4 w-4 shrink-0 text-emerald-400" />
+                            ) : hit.kind === 'command' ? (
+                              <Terminal className="h-4 w-4 shrink-0 text-amber-400" />
+                            ) : (
+                              <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--gh-subtle)]" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-[var(--gh-text)]">{hit.title}</div>
+                              {hit.subtitle && (
+                                <div className="truncate text-[11px] text-[var(--gh-subtle)]">{hit.subtitle}</div>
+                              )}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--gh-subtle)]">
+                            {hit.kind}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
           )}
         </div>
 

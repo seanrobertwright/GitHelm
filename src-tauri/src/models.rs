@@ -141,6 +141,19 @@ pub struct CloudFileContent {
     pub html_url: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReactionCounts {
+    pub plus_one: u64,
+    pub minus_one: u64,
+    pub laugh: u64,
+    pub hooray: u64,
+    pub confused: u64,
+    pub heart: u64,
+    pub rocket: u64,
+    pub eyes: u64,
+    pub total_count: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueItem {
     pub id: u64,
@@ -151,6 +164,14 @@ pub struct IssueItem {
     pub user_login: String,
     pub user_avatar: String,
     pub labels: Vec<LabelInfo>,
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    #[serde(default)]
+    pub milestone_title: Option<String>,
+    #[serde(default)]
+    pub milestone_number: Option<u64>,
+    #[serde(default)]
+    pub reactions: ReactionCounts,
     pub comments_count: u64,
     pub created_at: String,
     pub updated_at: String,
@@ -174,6 +195,8 @@ pub struct CommentItem {
     pub created_at: String,
     pub path: Option<String>,
     pub line: Option<u64>,
+    #[serde(default)]
+    pub reactions: ReactionCounts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +211,8 @@ pub struct PrDetail {
     pub user_login: String,
     pub user_avatar: String,
     pub head_ref: String,
+    #[serde(default)]
+    pub head_sha: String,
     pub base_ref: String,
     pub additions: u64,
     pub deletions: u64,
@@ -195,6 +220,8 @@ pub struct PrDetail {
     pub created_at: String,
     pub updated_at: String,
     pub html_url: String,
+    #[serde(default)]
+    pub reactions: ReactionCounts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,4 +410,101 @@ pub struct AiProviderStatus {
     pub available: bool,
     pub detail: String,
     pub kind: String, // "subscription_cli" | "github_models" | "local" | "api_key"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoRefItem {
+    pub name: String,
+    pub sha: String,
+    pub kind: String, // "branch" | "tag"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitSummary {
+    pub sha: String,
+    pub short_sha: String,
+    pub message: String,
+    pub body: String,
+    pub author_name: String,
+    pub author_login: String,
+    pub author_avatar: String,
+    pub date: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitDetail {
+    pub summary: CommitSummary,
+    pub additions: u64,
+    pub deletions: u64,
+    pub files: Vec<PrFileDiff>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSocialState {
+    pub starred: bool,
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckRunItem {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub html_url: String,
+    pub started_at: String,
+    pub completed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneInfo {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub open_issues: u64,
+    pub closed_issues: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub login: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub bio: String,
+    pub company: String,
+    pub location: String,
+    pub blog: String,
+    pub html_url: String,
+    pub kind: String,
+    pub followers: u64,
+    pub following: u64,
+    pub public_repos: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserEventItem {
+    pub id: String,
+    pub kind: String,
+    pub repo_name: String,
+    pub summary: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserProfileBundle {
+    pub profile: UserProfile,
+    pub repos: Vec<RepoSummary>,
+    pub events: Vec<UserEventItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeSearchHit {
+    pub name: String,
+    pub path: String,
+    pub repo_full_name: String,
+    pub html_url: String,
+    pub sha: String,
+    pub fragment: String,
 }

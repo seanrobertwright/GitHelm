@@ -2,24 +2,33 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Columns2,
+  Edit3,
+  ExternalLink,
   GitMerge,
   GitPullRequest,
+  MessageSquare,
   MessageSquarePlus,
   Plus,
   Rows3,
   Sparkles,
+  Trash2,
+  XCircle,
 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, openExternalUrl } from '../../lib/api';
 import type { IssueItem, PrBundle, PrFileDiff } from '../../types';
 import { MarkdownView, highlightCodeHtml } from '../common/MarkdownView';
 import { inferLanguageFromFilename } from '../common/CodeView';
+import { ReactionBar } from '../common/ReactionBar';
 import { CreatePrModal } from '../modals/CreatePrModal';
 
 interface PrReviewPanelProps {
   owner: string;
   repo: string;
   signedIn: boolean;
+  activeLogin?: string | null;
+  onOpenProfile?: (username: string) => void;
 }
 
 interface ParsedSideRow {
@@ -80,17 +89,27 @@ export function parseSideBySidePatch(patch: string): ParsedSideRow[] {
   return rows;
 }
 
-export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
+export function PrReviewPanel({
+  owner,
+  repo,
+  signedIn,
+  activeLogin,
+  onOpenProfile,
+}: PrReviewPanelProps) {
   const [prs, setPrs] = useState<IssueItem[]>([]);
   const [stateFilter, setStateFilter] = useState<'open' | 'closed'>('open');
   const [selectedPrNum, setSelectedPrNum] = useState<number | null>(null);
   const [bundle, setBundle] = useState<PrBundle | null>(null);
   const [selectedFile, setSelectedFile] = useState<PrFileDiff | null>(null);
+  const [prTab, setPrTab] = useState<'files' | 'conversation'>('files');
   const [diffMode, setDiffMode] = useState<'split' | 'unified'>('split');
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiProvider, setAiProvider] = useState<string>('');
   const [mergeMethod, setMergeMethod] = useState<'squash' | 'merge' | 'rebase'>('squash');
   const [reviewBody, setReviewBody] = useState('');
+  const [prReplyBody, setPrReplyBody] = useState('');
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
   const [inlineTarget, setInlineTarget] = useState<{ path: string; line: number } | null>(null);
   const [inlineComment, setInlineComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -258,14 +277,47 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--gh-muted)]">
-                  @{bundle.detail.user_login} wants to merge{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenProfile?.(bundle.detail.user_login)}
+                    className="font-semibold text-[var(--gh-accent)] hover:underline"
+                  >
+                    @{bundle.detail.user_login}
+                  </button>{' '}
+                  wants to merge{' '}
                   <code className="text-[var(--gh-text)]">{bundle.detail.head_ref}</code> into{' '}
                   <code className="text-[var(--gh-text)]">{bundle.detail.base_ref}</code> ·{' '}
                   {bundle.detail.changed_files} changed files
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPrTab('files')}
+                    className={`rounded px-2.5 py-1 font-semibold ${
+                      prTab === 'files'
+                        ? 'bg-[var(--gh-accent)] text-white'
+                        : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+                    }`}
+                  >
+                    Files ({bundle.files.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrTab('conversation')}
+                    className={`flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                      prTab === 'conversation'
+                        ? 'bg-[var(--gh-accent)] text-white'
+                        : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+                    }`}
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    <span>Conversation ({bundle.issue_comments.length})</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   disabled={busy}
@@ -273,19 +325,58 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
                   className="flex items-center gap-1.5 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--gh-accent)] hover:brightness-110"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>Explain PR in Plain English</span>
+                  <span>Explain PR</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setDiffMode(diffMode === 'split' ? 'unified' : 'split')}
-                  className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 text-xs text-[var(--gh-text)]"
-                >
-                  {diffMode === 'split' ? <Columns2 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
-                  <span>{diffMode === 'split' ? 'Side-by-Side' : 'Unified'}</span>
-                </button>
+                {prTab === 'files' && (
+                  <button
+                    type="button"
+                    onClick={() => setDiffMode(diffMode === 'split' ? 'unified' : 'split')}
+                    className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 text-xs text-[var(--gh-text)]"
+                  >
+                    {diffMode === 'split' ? <Columns2 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
+                    <span>{diffMode === 'split' ? 'Side-by-Side' : 'Unified'}</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* Inline PR Pizza-Tracker CI Checks Strip */}
+            {bundle.check_runs && bundle.check_runs.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--gh-subtle)]">
+                  CI Checks:
+                </span>
+                {bundle.check_runs.map((chk) => {
+                  const passed = chk.conclusion === 'success';
+                  const failed = chk.conclusion === 'failure' || chk.conclusion === 'timed_out';
+                  return (
+                    <button
+                      key={chk.id}
+                      type="button"
+                      onClick={() => chk.html_url && openExternalUrl(chk.html_url)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition hover:brightness-110 ${
+                        passed
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : failed
+                            ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                            : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      {passed ? (
+                        <CheckCircle2 className="h-3 w-3" />
+                      ) : failed ? (
+                        <XCircle className="h-3 w-3" />
+                      ) : (
+                        <Clock className="h-3 w-3" />
+                      )}
+                      <span>{chk.name}</span>
+                      <ExternalLink className="h-2.5 w-2.5 opacity-60" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {message && (
               <div className="mt-2 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] px-3 py-1.5 text-xs text-[var(--gh-text)]">
@@ -364,7 +455,168 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
             )}
           </div>
 
-          {/* Changed File Tree + Diff Viewer */}
+          {/* Conversation Tab OR Changed File Tree + Diff Viewer */}
+          {prTab === 'conversation' ? (
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4 space-y-3">
+                <MarkdownView content={bundle.detail.body || '*No PR description provided.*'} />
+                <ReactionBar
+                  counts={bundle.detail.reactions}
+                  signedIn={signedIn}
+                  onReact={(content) =>
+                    api.addIssueReaction(owner, repo, bundle.detail.number, content)
+                  }
+                />
+              </div>
+
+              {bundle.issue_comments.map((c) => {
+                const isOwn =
+                  Boolean(activeLogin) &&
+                  c.user_login.toLowerCase() === activeLogin?.toLowerCase();
+                const isEditing = editingCommentId === c.id;
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile?.(c.user_login)}
+                        className="font-semibold text-[var(--gh-accent)] hover:underline"
+                      >
+                        @{c.user_login}
+                      </button>
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--gh-subtle)]">
+                        <span>{c.created_at.slice(0, 10)}</span>
+                        {isOwn && !isEditing && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCommentId(c.id);
+                                setEditingCommentBody(c.body);
+                              }}
+                              className="flex items-center gap-0.5 hover:text-[var(--gh-text)]"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.deleteIssueComment(owner, repo, c.id);
+                                setBundle((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        issue_comments: prev.issue_comments.filter(
+                                          (x) => x.id !== c.id,
+                                        ),
+                                      }
+                                    : prev,
+                                );
+                              }}
+                              className="flex items-center gap-0.5 text-red-400 hover:text-red-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <textarea
+                          rows={3}
+                          value={editingCommentBody}
+                          onChange={(e) => setEditingCommentBody(e.target.value)}
+                          className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] p-2 text-[var(--gh-text)]"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingCommentId(null)}
+                            className="rounded px-2.5 py-1 text-[var(--gh-muted)]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const updated = await api.editIssueComment(
+                                owner,
+                                repo,
+                                c.id,
+                                editingCommentBody,
+                              );
+                              setBundle((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      issue_comments: prev.issue_comments.map((x) =>
+                                        x.id === c.id ? updated : x,
+                                      ),
+                                    }
+                                  : prev,
+                              );
+                              setEditingCommentId(null);
+                            }}
+                            className="rounded bg-[var(--gh-accent)] px-3 py-1 font-semibold text-white"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <MarkdownView content={c.body} />
+                    )}
+
+                    <ReactionBar
+                      counts={c.reactions}
+                      signedIn={signedIn}
+                      onReact={(content) => api.addCommentReaction(owner, repo, c.id, content)}
+                    />
+                  </div>
+                );
+              })}
+
+              {signedIn && (
+                <div className="space-y-2 pt-2">
+                  <textarea
+                    rows={3}
+                    value={prReplyBody}
+                    onChange={(e) => setPrReplyBody(e.target.value)}
+                    placeholder="Add a comment to this Pull Request…"
+                    className="w-full rounded-lg border border-[var(--gh-border)] bg-[var(--gh-canvas)] p-2.5 text-[var(--gh-text)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!prReplyBody.trim()}
+                    onClick={async () => {
+                      const added = await api.postIssueComment(
+                        owner,
+                        repo,
+                        bundle.detail.number,
+                        prReplyBody,
+                      );
+                      setBundle((prev) =>
+                        prev
+                          ? { ...prev, issue_comments: [...prev.issue_comments, added] }
+                          : prev,
+                      );
+                      setPrReplyBody('');
+                    }}
+                    className="rounded-md bg-[var(--gh-accent)] px-3.5 py-1.5 font-semibold text-white disabled:opacity-40"
+                  >
+                    Comment on PR
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="flex flex-1 overflow-hidden">
             <div className="w-64 shrink-0 overflow-y-auto border-r border-[var(--gh-border)] bg-[var(--gh-surface)] p-2">
               {bundle.files.map((f) => (
@@ -521,6 +773,7 @@ export function PrReviewPanel({ owner, repo, signedIn }: PrReviewPanelProps) {
               )}
             </div>
           </div>
+          )}
         </div>
       )}
 

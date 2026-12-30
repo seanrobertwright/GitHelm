@@ -6,7 +6,10 @@ import type {
   AppSettings,
   BootstrapState,
   CloudFileContent,
+  CodeSearchHit,
   CommentItem,
+  CommitDetail,
+  CommitSummary,
   DeviceFlowStart,
   EngineTelemetry,
   FileEntry,
@@ -15,12 +18,16 @@ import type {
   GitItHit,
   IssueItem,
   LocalRepoStatus,
+  MilestoneInfo,
   NotificationItem,
   PrBundle,
   ReleaseItem,
+  RepoRefItem,
+  RepoSocialState,
   RepoSummary,
   SearchCandidate,
   SearchResponse,
+  UserProfileBundle,
   WorkflowJobItem,
   WorkflowRunItem,
 } from '../types';
@@ -124,8 +131,8 @@ export const api = {
     call<RepoSummary>('get_repo_overview', { owner, repo }),
   listRepoFiles: (owner: string, repo: string, path = '', gitRef?: string) =>
     call<FileEntry[]>('list_repo_files', { owner, repo, path, gitRef: gitRef ?? null }),
-  readCloudFile: (owner: string, repo: string, path: string) =>
-    call<CloudFileContent>('read_cloud_file', { owner, repo, path }),
+  readCloudFile: (owner: string, repo: string, path: string, gitRef?: string) =>
+    call<CloudFileContent>('read_cloud_file', { owner, repo, path, gitRef: gitRef ?? null }),
   saveCloudFile: (
     owner: string,
     repo: string,
@@ -315,4 +322,46 @@ export const api = {
       release_url: string;
       release_notes: string;
     }>('check_for_updates'),
+
+  listRepoRefs: (owner: string, repo: string) =>
+    call<RepoRefItem[]>('list_repo_refs', { owner, repo }),
+  listRepoCommits: (owner: string, repo: string, gitRef?: string) =>
+    call<CommitSummary[]>('list_repo_commits', { owner, repo, gitRef: gitRef ?? null }),
+  getCommitDetail: (owner: string, repo: string, sha: string) =>
+    call<CommitDetail>('get_commit_detail', { owner, repo, sha }),
+  getRepoSocialState: (owner: string, repo: string) =>
+    call<RepoSocialState>('get_repo_social_state', { owner, repo }),
+  setRepoStarred: (owner: string, repo: string, starred: boolean) =>
+    call<void>('set_repo_starred', { owner, repo, starred }),
+  setRepoWatching: (owner: string, repo: string, watching: boolean) =>
+    call<void>('set_repo_watching', { owner, repo, watching }),
+  addIssueReaction: (owner: string, repo: string, number: number, content: string) =>
+    call<void>('add_issue_reaction', { owner, repo, number, content }),
+  addCommentReaction: (owner: string, repo: string, commentId: number, content: string) =>
+    call<void>('add_comment_reaction', { owner, repo, commentId, content }),
+  editIssueComment: (owner: string, repo: string, commentId: number, body: string) =>
+    call<CommentItem>('edit_issue_comment', { owner, repo, commentId, body }),
+  deleteIssueComment: (owner: string, repo: string, commentId: number) =>
+    call<void>('delete_issue_comment', { owner, repo, commentId }),
+  listRepoMilestones: (owner: string, repo: string) =>
+    call<MilestoneInfo[]>('list_repo_milestones', { owner, repo }),
+  listRepoAssignees: (owner: string, repo: string) =>
+    call<string[]>('list_repo_assignees', { owner, repo }),
+  updateIssueMetadata: (
+    owner: string,
+    repo: string,
+    number: number,
+    opts: { assignees?: string[]; milestone?: number; clearMilestone?: boolean },
+  ) =>
+    call<IssueItem>('update_issue_metadata', {
+      owner,
+      repo,
+      number,
+      assignees: opts.assignees ?? null,
+      milestone: opts.milestone ?? null,
+      clearMilestone: opts.clearMilestone ?? null,
+    }),
+  getUserProfile: (username: string) =>
+    call<UserProfileBundle>('get_user_profile', { username }),
+  searchCode: (query: string) => call<CodeSearchHit[]>('search_github_code', { query }),
 };
