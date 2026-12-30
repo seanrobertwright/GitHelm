@@ -1,5 +1,6 @@
-import { Activity, BookmarkCheck, Cpu, Database, GitBranch, RefreshCw, Sparkles } from 'lucide-react';
-import type { EngineTelemetry, LocalRepoStatus } from '../../types';
+import { Activity, ArrowUpCircle, BookmarkCheck, Cpu, Database, GitBranch, RefreshCw, Sparkles } from 'lucide-react';
+import type { EngineTelemetry, LocalRepoStatus, UpdateCheckResult } from '../../types';
+import { openExternalUrl } from '../../lib/api';
 
 interface FooterTelemetryProps {
   telemetry: EngineTelemetry;
@@ -7,6 +8,7 @@ interface FooterTelemetryProps {
   gitItHitsCount: number;
   gitItRepoName: string;
   syncingLocal: boolean;
+  updateInfo: UpdateCheckResult | null;
   onSyncActiveLocal: () => void;
   onOpenLocalWorkshop: () => void;
   onOpenAiSettings: () => void;
@@ -18,6 +20,7 @@ export function FooterTelemetry({
   gitItHitsCount,
   gitItRepoName,
   syncingLocal,
+  updateInfo,
   onSyncActiveLocal,
   onOpenLocalWorkshop,
   onOpenAiSettings,
@@ -123,6 +126,18 @@ export function FooterTelemetry({
           <Sparkles className="h-3 w-3 text-[var(--gh-accent)]" />
           <span className="max-w-36 truncate">{telemetry.active_ai_provider}</span>
         </button>
+
+        {updateInfo?.update_available && (
+          <button
+            type="button"
+            onClick={() => openExternalUrl(updateInfo.release_url)}
+            className="flex items-center gap-1 rounded bg-[var(--gh-accent)] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[var(--gh-accent-hover)]"
+            title={`Download GitHelm v${updateInfo.latest_version}`}
+          >
+            <ArrowUpCircle className="h-3 w-3" />
+            <span>v{updateInfo.latest_version}</span>
+          </button>
+        )}
       </div>
     </footer>
   );

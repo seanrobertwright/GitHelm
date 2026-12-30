@@ -1,23 +1,30 @@
 import React, { useState } from 'react';
-import { Bookmark, CheckCircle2, FolderSearch, Save, Sparkles, XCircle } from 'lucide-react';
-import type { AiProviderStatus, AppSettings } from '../../types';
+import { ArrowUpCircle, Bookmark, CheckCircle2, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
+import { api, openExternalUrl } from '../../lib/api';
+import type { AiProviderStatus, AppSettings, UpdateCheckResult } from '../../types';
 
 interface SettingsViewProps {
   settings: AppSettings;
   aiProviders: AiProviderStatus[];
+  updateInfo: UpdateCheckResult | null;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onRefreshAiProviders: () => Promise<void>;
+  onUpdateInfoChange: (info: UpdateCheckResult) => void;
 }
 
 export function SettingsView({
   settings,
   aiProviders,
+  updateInfo,
   onSaveSettings,
   onRefreshAiProviders,
+  onUpdateInfoChange,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [rootsText, setRootsText] = useState(settings.workspace_roots.join('\n'));
   const [savedNotice, setSavedNotice] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,6 +172,78 @@ export function SettingsView({
             Enable zero-noise desktop toast alerts (polls every 60s; notifies ONLY for human mentions, review requests & broken builds — never dependency bots)
           </span>
         </label>
+      </section>
+
+      {/* Branded GitHub OAuth App + Release Updates */}
+      <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--gh-text)]">
+            <KeyRound className="h-4 w-4 text-[var(--gh-accent)]" />
+            <span>GitHub OAuth App & Release Updates</span>
+          </h2>
+          <button
+            type="button"
+            onClick={() => openExternalUrl('https://github.com/settings/applications/new')}
+            className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-[11px] font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+          >
+            <ExternalLink className="h-3 w-3 text-[var(--gh-accent)]" />
+            <span>Register GitHelm OAuth App ↗</span>
+          </button>
+        </div>
+        <p className="text-[var(--gh-muted)]">
+          Optional: register a free GitHub OAuth App with <strong>Enable Device Flow</strong> checked and paste its public Client ID below so browser login shows the GitHelm brand.
+        </p>
+        <input
+          value={draft.oauth_client_id}
+          onChange={(e) => setDraft({ ...draft, oauth_client_id: e.target.value })}
+          placeholder="Ov23li..."
+          className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 font-mono text-[var(--gh-text)]"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--gh-border)] pt-3">
+          <div className="text-[11px] text-[var(--gh-muted)]">
+            {updateStatusMsg ||
+              (updateInfo?.update_available
+                ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
+                : `GitHelm v${updateInfo?.current_version || '0.1.0'} — up to date`)}
+          </div>
+          <div className="flex items-center gap-2">
+            {updateInfo?.update_available && (
+              <button
+                type="button"
+                onClick={() => openExternalUrl(updateInfo.release_url)}
+                className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white"
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                <span>Download v{updateInfo.latest_version}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                setCheckingUpdate(true);
+                setUpdateStatusMsg(null);
+                try {
+                  const res = await api.checkForUpdates();
+                  onUpdateInfoChange(res);
+                  setUpdateStatusMsg(
+                    res.update_available
+                      ? `New release found: v${res.latest_version}!`
+                      : res.release_notes || `GitHelm v${res.current_version} is up to date.`,
+                  );
+                } catch (err) {
+                  setUpdateStatusMsg(String(err));
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+              className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+            >
+              {checkingUpdate ? 'Checking…' : 'Check for Updates'}
+            </button>
+          </div>
+        </div>
       </section>
 
       <div className="flex items-center justify-end gap-3">

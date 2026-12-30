@@ -348,6 +348,14 @@ export interface AiProviderStatus {
   kind: string;
 }
 
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+}
+
 export interface BootstrapState {
   accounts: AccountPublic[];
   active_login: string | null;

@@ -307,4 +307,12 @@ export const api = {
   listAiProviders: () => call<AiProviderStatus[]>('list_ai_providers'),
   askAi: (prompt: string) =>
     call<{ answer: string; provider: string }>('ask_githelm_ai', { prompt }),
+  checkForUpdates: () =>
+    call<{
+      current_version: string;
+      latest_version: string;
+      update_available: boolean;
+      release_url: string;
+      release_notes: string;
+    }>('check_for_updates'),
 };

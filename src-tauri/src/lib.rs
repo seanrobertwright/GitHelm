@@ -6,6 +6,7 @@ pub mod git_it;
 pub mod github;
 pub mod local_git;
 pub mod models;
+pub mod updater;
 
 use crate::cache::OfflineCache;
 use crate::github::GitHubApi;
@@ -610,6 +611,12 @@ async fn send_desktop_toast(
     }
     let _ = app.notification().builder().title(title).body(body).show();
     Ok(())
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<updater::UpdateCheckResult, String> {
+    let tok = state.active_token();
+    updater::check_latest_release(tok.as_deref()).await
 }
 
 #[tauri::command]
@@ -1292,6 +1299,7 @@ pub fn run() {
             list_repo_labels,
             update_issue_labels,
             send_desktop_toast,
+            check_for_updates,
             list_pull_requests,
             get_pull_request_bundle,
             review_pull_request,
@@ -1425,5 +1433,13 @@ mod tests {
             Some(("palette".to_string(), String::new()))
         );
         assert_eq!(parse_githelm_deep_link("https://example.com"), None);
+    }
+
+    #[test]
+    fn compares_release_semver_correctly() {
+        assert!(updater::is_newer_version("0.1.0", "v0.2.0"));
+        assert!(updater::is_newer_version("0.1.0", "0.1.1"));
+        assert!(!updater::is_newer_version("0.1.0", "v0.1.0"));
+        assert!(!updater::is_newer_version("0.2.0", "v0.1.9"));
     }
 }
