@@ -5,27 +5,38 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileText,
   Folder,
+  GitBranch,
+  GitCommit,
   GitFork,
   Globe,
   Lock,
+  Milestone,
   Save,
+  Search,
   Sparkles,
   Star,
   Tag,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
 import type {
   CloudFileContent,
   CommentItem,
+  CommitDetail,
+  CommitSummary,
   FileEntry,
   IssueItem,
   LabelInfo,
   LocalRepoStatus,
+  MilestoneInfo,
   ReleaseItem,
+  RepoRefItem,
   RepoSection,
+  RepoSocialState,
   RepoSummary,
 } from '../../types';
 import { PrReviewPanel } from './PrReviewPanel';
@@ -33,28 +44,43 @@ import { ActionsPizzaTracker } from './ActionsPizzaTracker';
 import { LocalWorkshopView } from './LocalWorkshopView';
 import { MarkdownView } from '../common/MarkdownView';
 import { CodeView } from '../common/CodeView';
+import { ReactionBar } from '../common/ReactionBar';
 
 interface RepoWorkspaceViewProps {
   fullName: string;
   section: RepoSection;
+  initialFilePath?: string;
   signedIn: boolean;
+  activeLogin?: string | null;
   localRepos: LocalRepoStatus[];
   onRefreshLocalRepos: () => Promise<void>;
   onOpenRepo: (fullName: string) => void;
+  onOpenProfile?: (username: string) => void;
   onRepoDeleted: (fullName: string) => void;
 }
 
 export function RepoWorkspaceView({
   fullName,
   section,
+  initialFilePath,
   signedIn,
+  activeLogin,
   localRepos,
   onRefreshLocalRepos,
   onOpenRepo,
+  onOpenProfile,
   onRepoDeleted,
 }: RepoWorkspaceViewProps) {
   const [owner = '', repo = ''] = fullName.split('/');
   const [summary, setSummary] = useState<RepoSummary | null>(null);
+  const [social, setSocial] = useState<RepoSocialState>({ starred: false, watching: false });
+  const [refs, setRefs] = useState<RepoRefItem[]>([]);
+  const [selectedRef, setSelectedRef] = useState<string>('');
+  const [codeSubTab, setCodeSubTab] = useState<'files' | 'commits'>('files');
+  const [commits, setCommits] = useState<CommitSummary[]>([]);
+  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
+  const [commitDetail, setCommitDetail] = useState<CommitDetail | null>(null);
+
   const [currentDir, setCurrentDir] = useState('');
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [openFile, setOpenFile] = useState<CloudFileContent | null>(null);
@@ -65,12 +91,22 @@ export function RepoWorkspaceView({
   const [aiRepoExplain, setAiRepoExplain] = useState<string | null>(null);
 
   const [issues, setIssues] = useState<IssueItem[]>([]);
+  const [issueStateFilter, setIssueStateFilter] = useState<'open' | 'closed' | 'all'>('open');
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueLabelFilter, setIssueLabelFilter] = useState('');
+  const [issueAssigneeFilter, setIssueAssigneeFilter] = useState('');
   const [repoLabels, setRepoLabels] = useState<LabelInfo[]>([]);
+  const [repoAssignees, setRepoAssignees] = useState<string[]>([]);
+  const [repoMilestones, setRepoMilestones] = useState<MilestoneInfo[]>([]);
   const [labelPickerOpen, setLabelPickerOpen] = useState(false);
+  const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
+  const [milestonePickerOpen, setMilestonePickerOpen] = useState(false);
   const [draggedIssueNum, setDraggedIssueNum] = useState<number | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<IssueItem | null>(null);
   const [issueComments, setIssueComments] = useState<CommentItem[]>([]);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
   const [replyBody, setReplyBody] = useState('');
 
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
@@ -92,37 +128,86 @@ export function RepoWorkspaceView({
     setOpenFile(null);
     setAiRepoExplain(null);
     setStatusMsg(null);
+    setSelectedRef('');
+    setCodeSubTab('files');
+    setSelectedCommitSha(null);
+    setCommitDetail(null);
     api
       .getRepoOverview(owner, repo)
       .then((r) => {
         setSummary(r);
         setEditDesc(r.description);
+        setSelectedRef(r.default_branch || 'main');
       })
       .catch((e) => setStatusMsg(String(e)));
-  }, [owner, repo]);
+    api
+      .listRepoRefs(owner, repo)
+      .then(setRefs)
+      .catch(() => setRefs([]));
+    if (signedIn) {
+      api
+        .getRepoSocialState(owner, repo)
+        .then(setSocial)
+        .catch(() => {});
+    }
+  }, [owner, repo, signedIn]);
+
+  useEffect(() => {
+    if (!owner || !repo || !initialFilePath || section !== 'code') return;
+    api
+      .readCloudFile(owner, repo, initialFilePath, selectedRef || undefined)
+      .then((f) => {
+        setCodeSubTab('files');
+        setOpenFile(f);
+        setCloudDraft(f.content);
+        setEditingCloudFile(false);
+      })
+      .catch(() => {});
+  }, [owner, repo, initialFilePath, section]);
 
   useEffect(() => {
     if (!owner || !repo || section !== 'code') return;
-    api
-      .listRepoFiles(owner, repo, currentDir)
-      .then(setFiles)
-      .catch(() => setFiles([]));
-    if (!currentDir && !openFile) {
+    const refArg = selectedRef || undefined;
+    if (codeSubTab === 'files') {
       api
-        .readCloudFile(owner, repo, '__README__')
-        .then((readme) => {
-          setOpenFile(readme);
-          setCloudDraft(readme.content);
+        .listRepoFiles(owner, repo, currentDir, refArg)
+        .then(setFiles)
+        .catch(() => setFiles([]));
+      if (!currentDir && !openFile && !initialFilePath) {
+        api
+          .readCloudFile(owner, repo, '__README__', refArg)
+          .then((readme) => {
+            setOpenFile(readme);
+            setCloudDraft(readme.content);
+          })
+          .catch(() => {});
+      }
+    } else {
+      api
+        .listRepoCommits(owner, repo, refArg)
+        .then((list) => {
+          setCommits(list);
+          if (list.length > 0 && !selectedCommitSha) {
+            setSelectedCommitSha(list[0].sha);
+          }
         })
-        .catch(() => {});
+        .catch(() => setCommits([]));
     }
-  }, [owner, repo, section, currentDir]);
+  }, [owner, repo, section, currentDir, selectedRef, codeSubTab]);
+
+  useEffect(() => {
+    if (!owner || !repo || !selectedCommitSha || codeSubTab !== 'commits') return;
+    api
+      .getCommitDetail(owner, repo, selectedCommitSha)
+      .then(setCommitDetail)
+      .catch((e) => setStatusMsg(String(e)));
+  }, [owner, repo, selectedCommitSha, codeSubTab]);
 
   useEffect(() => {
     if (!owner || !repo) return;
     if (section === 'issues' || section === 'kanban') {
       api
-        .listIssues(owner, repo, section === 'kanban' ? 'all' : 'open')
+        .listIssues(owner, repo, section === 'kanban' ? 'all' : issueStateFilter)
         .then((list) => {
           setIssues(list);
           if (list.length > 0 && !selectedIssue) setSelectedIssue(list[0]);
@@ -132,13 +217,21 @@ export function RepoWorkspaceView({
         .listRepoLabels(owner, repo)
         .then(setRepoLabels)
         .catch(() => setRepoLabels([]));
+      api
+        .listRepoAssignees(owner, repo)
+        .then(setRepoAssignees)
+        .catch(() => setRepoAssignees([]));
+      api
+        .listRepoMilestones(owner, repo)
+        .then(setRepoMilestones)
+        .catch(() => setRepoMilestones([]));
     } else if (section === 'releases') {
       api
         .getReleases(owner, repo)
         .then(setReleases)
         .catch(() => setReleases([]));
     }
-  }, [owner, repo, section]);
+  }, [owner, repo, section, issueStateFilter]);
 
   useEffect(() => {
     if (!selectedIssue || section !== 'issues') return;
@@ -149,7 +242,15 @@ export function RepoWorkspaceView({
   }, [owner, repo, selectedIssue?.number, section]);
 
   if (section === 'prs') {
-    return <PrReviewPanel owner={owner} repo={repo} signedIn={signedIn} />;
+    return (
+      <PrReviewPanel
+        owner={owner}
+        repo={repo}
+        signedIn={signedIn}
+        activeLogin={activeLogin}
+        onOpenProfile={onOpenProfile}
+      />
+    );
   }
 
   if (section === 'checks') {
@@ -213,7 +314,17 @@ export function RepoWorkspaceView({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--gh-border)] bg-[var(--gh-surface)] px-6 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-lg font-bold text-[var(--gh-text)]">{summary.full_name}</h1>
+              <h1 className="flex items-center gap-1 truncate text-lg font-bold text-[var(--gh-text)]">
+                <button
+                  type="button"
+                  onClick={() => onOpenProfile?.(summary.owner)}
+                  className="text-[var(--gh-muted)] hover:text-[var(--gh-accent)] hover:underline"
+                >
+                  {summary.owner}
+                </button>
+                <span className="text-[var(--gh-subtle)]">/</span>
+                <span>{summary.name}</span>
+              </h1>
               <span
                 className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
                   summary.private
@@ -230,23 +341,85 @@ export function RepoWorkspaceView({
             )}
           </div>
 
-          <div className="tabular-nums flex items-center gap-3 text-xs">
-            <span className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-amber-300">
-              <Star className="h-3.5 w-3.5" fill="currentColor" />
-              {summary.stargazers_count.toLocaleString()}
-            </span>
-            <span className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-[var(--gh-muted)]">
+          <div className="tabular-nums flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              disabled={!signedIn || busy}
+              title={signedIn ? (social.starred ? 'Unstar repository' : 'Star repository') : 'Sign in to star'}
+              onClick={async () => {
+                const next = !social.starred;
+                await api.setRepoStarred(owner, repo, next);
+                setSocial((prev) => ({ ...prev, starred: next }));
+                setSummary((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        stargazers_count: Math.max(0, prev.stargazers_count + (next ? 1 : -1)),
+                      }
+                    : prev,
+                );
+              }}
+              className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold transition ${
+                social.starred
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-panel)] text-[var(--gh-muted)] hover:border-amber-500/40 hover:text-amber-300'
+              } disabled:opacity-60`}
+            >
+              <Star className="h-3.5 w-3.5" fill={social.starred ? 'currentColor' : 'none'} />
+              <span>{social.starred ? 'Starred' : 'Star'}</span>
+              <span className="opacity-80">{summary.stargazers_count.toLocaleString()}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!signedIn || busy}
+              title={signedIn ? (social.watching ? 'Unwatch repository' : 'Watch repository') : 'Sign in to watch'}
+              onClick={async () => {
+                const next = !social.watching;
+                await api.setRepoWatching(owner, repo, next);
+                setSocial((prev) => ({ ...prev, watching: next }));
+              }}
+              className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold transition ${
+                social.watching
+                  ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-panel)] text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+              } disabled:opacity-60`}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{social.watching ? 'Watching' : 'Watch'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!signedIn || busy}
+              title={signedIn ? 'Fork this repository to your account' : 'Sign in to fork'}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const forked = await api.forkRepo(owner, repo);
+                  setStatusMsg(`Forked to ${forked.full_name}!`);
+                  onOpenRepo(forked.full_name);
+                } catch (e) {
+                  setStatusMsg(String(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex items-center gap-1.5 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-muted)] hover:border-[var(--gh-accent-border)] hover:text-[var(--gh-text)] disabled:opacity-60"
+            >
               <GitFork className="h-3.5 w-3.5" />
-              {summary.forks_count.toLocaleString()}
-            </span>
+              <span>Fork</span>
+              <span className="opacity-80">{summary.forks_count.toLocaleString()}</span>
+            </button>
+
             <button
               type="button"
               disabled={busy}
               onClick={handleExplainRepo}
-              className="flex items-center gap-1.5 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-1.5 font-semibold text-[var(--gh-accent)] hover:brightness-110"
+              className="flex items-center gap-1.5 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-3 py-1 font-semibold text-[var(--gh-accent)] hover:brightness-110"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Explain Repo in Plain English</span>
+              <span>Explain Repo</span>
             </button>
           </div>
         </div>
@@ -265,9 +438,207 @@ export function RepoWorkspaceView({
         </div>
       )}
 
-      {/* SECTION: CODE & CLOUD QUICK-EDIT */}
+      {/* SECTION: CODE, BRANCH/TAG SWITCHER & COMMIT HISTORY */}
       {section === 'code' && (
-        <div className="grid flex-1 grid-cols-1 gap-4 p-6 lg:grid-cols-12">
+        <div className="flex flex-1 flex-col gap-3 p-6">
+          {/* Branch/Tag Switcher + Files / Commits Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <GitBranch className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <select
+                aria-label="Switch branch or tag"
+                value={selectedRef}
+                onChange={(e) => {
+                  setSelectedRef(e.target.value);
+                  setCurrentDir('');
+                  setOpenFile(null);
+                  setSelectedCommitSha(null);
+                  setCommitDetail(null);
+                }}
+                className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1 font-mono text-xs text-[var(--gh-text)]"
+              >
+                {refs.length === 0 ? (
+                  <option value={selectedRef || 'main'}>{selectedRef || 'main'}</option>
+                ) : (
+                  <>
+                    <optgroup label="Branches">
+                      {refs
+                        .filter((r) => r.kind === 'branch')
+                        .map((r) => (
+                          <option key={`b:${r.name}`} value={r.name}>
+                            {r.name}
+                          </option>
+                        ))}
+                    </optgroup>
+                    {refs.some((r) => r.kind === 'tag') && (
+                      <optgroup label="Tags">
+                        {refs
+                          .filter((r) => r.kind === 'tag')
+                          .map((r) => (
+                            <option key={`t:${r.name}`} value={r.name}>
+                              🏷 {r.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                  </>
+                )}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCodeSubTab('files')}
+                className={`flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                  codeSubTab === 'files'
+                    ? 'bg-[var(--gh-accent)] text-white'
+                    : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+                }`}
+              >
+                <Folder className="h-3 w-3" />
+                <span>Files</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCodeSubTab('commits')}
+                className={`flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                  codeSubTab === 'commits'
+                    ? 'bg-[var(--gh-accent)] text-white'
+                    : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+                }`}
+              >
+                <GitCommit className="h-3 w-3" />
+                <span>Commit History</span>
+              </button>
+            </div>
+          </div>
+
+          {codeSubTab === 'commits' ? (
+            <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="space-y-1 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3 lg:col-span-5">
+                <div className="mb-2 px-1 text-xs font-semibold text-[var(--gh-text)]">
+                  Commits on <code className="text-[var(--gh-accent)]">{selectedRef || 'default'}</code> ({commits.length})
+                </div>
+                <div className="max-h-[65vh] space-y-1 overflow-y-auto">
+                  {commits.map((c) => (
+                    <button
+                      key={c.sha}
+                      type="button"
+                      onClick={() => setSelectedCommitSha(c.sha)}
+                      className={`flex w-full flex-col rounded-lg px-3 py-2 text-left text-xs transition ${
+                        selectedCommitSha === c.sha
+                          ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                          : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-[var(--gh-text)]">{c.message}</span>
+                        <span className="shrink-0 rounded bg-[var(--gh-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gh-accent)]">
+                          {c.short_sha}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between text-[11px] text-[var(--gh-subtle)]">
+                        <span>{c.author_login ? `@${c.author_login}` : c.author_name}</span>
+                        <span>{c.date.slice(0, 10)}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] lg:col-span-7">
+                {!commitDetail ? (
+                  <div className="p-8 text-center text-xs text-[var(--gh-subtle)]">
+                    Select any commit on the left to inspect its diff.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3 overflow-y-auto p-4 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--gh-border)] pb-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-[var(--gh-text)]">
+                          {commitDetail.summary.message}
+                        </h3>
+                        {commitDetail.summary.body && (
+                          <p className="mt-1 whitespace-pre-wrap text-[11px] text-[var(--gh-muted)]">
+                            {commitDetail.summary.body}
+                          </p>
+                        )}
+                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--gh-subtle)]">
+                          {commitDetail.summary.author_login ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProfile?.(commitDetail.summary.author_login)}
+                              className="font-semibold text-[var(--gh-accent)] hover:underline"
+                            >
+                              @{commitDetail.summary.author_login}
+                            </button>
+                          ) : (
+                            <span>{commitDetail.summary.author_name}</span>
+                          )}
+                          <span>·</span>
+                          <span className="font-mono">{commitDetail.summary.short_sha}</span>
+                          <span>·</span>
+                          <span className="text-emerald-400">+{commitDetail.additions}</span>
+                          <span className="text-red-400">-{commitDetail.deletions}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(commitDetail.summary.html_url)}
+                        className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-[11px] text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>github.com</span>
+                      </button>
+                    </div>
+
+                    <div className="max-h-[55vh] space-y-3 overflow-y-auto">
+                      {commitDetail.files.map((f) => (
+                        <div
+                          key={f.filename}
+                          className="overflow-hidden rounded-lg border border-[var(--gh-border)] bg-[var(--gh-canvas)]"
+                        >
+                          <div className="flex items-center justify-between border-b border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-mono text-[11px]">
+                            <span className="truncate font-semibold text-[var(--gh-text)]">{f.filename}</span>
+                            <span className="tabular-nums shrink-0">
+                              <span className="text-emerald-400">+{f.additions}</span>{' '}
+                              <span className="text-red-400">-{f.deletions}</span>
+                            </span>
+                          </div>
+                          {f.patch ? (
+                            <pre className="overflow-x-auto p-2 font-mono text-[11px] leading-relaxed">
+                              {f.patch.split('\n').map((line, i) => (
+                                <div
+                                  key={i}
+                                  className={`px-2 ${
+                                    line.startsWith('+')
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : line.startsWith('-')
+                                        ? 'bg-red-500/15 text-red-300'
+                                        : line.startsWith('@@')
+                                          ? 'font-semibold text-[var(--gh-accent)]'
+                                          : 'text-[var(--gh-muted)]'
+                                  }`}
+                                >
+                                  {line || ' '}
+                                </div>
+                              ))}
+                            </pre>
+                          ) : (
+                            <div className="p-2 text-[11px] text-[var(--gh-subtle)]">
+                              Binary file or diff too large to inline ({f.status}).
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+        <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3 lg:col-span-4">
             <div className="mb-2 flex items-center justify-between px-1 text-xs font-semibold text-[var(--gh-text)]">
               <span>Files {currentDir ? `/${currentDir}` : '/'}</span>
@@ -292,7 +663,7 @@ export function RepoWorkspaceView({
                     if (entry.kind === 'dir') {
                       setCurrentDir(entry.path);
                     } else {
-                      const f = await api.readCloudFile(owner, repo, entry.path);
+                      const f = await api.readCloudFile(owner, repo, entry.path, selectedRef || undefined);
                       setOpenFile(f);
                       setCloudDraft(f.content);
                       setEditingCloudFile(false);
@@ -378,16 +749,103 @@ export function RepoWorkspaceView({
             )}
           </div>
         </div>
+          )}
+        </div>
       )}
 
-      {/* SECTION: ISSUES */}
-      {section === 'issues' && (
-        <div className="grid flex-1 grid-cols-1 gap-4 p-6 lg:grid-cols-12">
+      {/* SECTION: ISSUES WITH FILTER BAR, ASSIGNEES, MILESTONES & REACTIONS */}
+      {section === 'issues' && (() => {
+        const filteredIssues = issues.filter((iss) => {
+          if (issueSearch.trim()) {
+            const q = issueSearch.trim().toLowerCase();
+            if (
+              !iss.title.toLowerCase().includes(q) &&
+              !String(iss.number).includes(q) &&
+              !iss.user_login.toLowerCase().includes(q)
+            ) {
+              return false;
+            }
+          }
+          if (issueLabelFilter && !iss.labels.some((l) => l.name === issueLabelFilter)) {
+            return false;
+          }
+          if (
+            issueAssigneeFilter &&
+            !(iss.assignees ?? []).includes(issueAssigneeFilter)
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        return (
+        <div className="flex flex-1 flex-col gap-3 p-6">
+          {/* Issue Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-2 text-xs">
+            <div className="flex flex-1 items-center gap-2 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1">
+              <Search className="h-3.5 w-3.5 text-[var(--gh-subtle)]" />
+              <input
+                value={issueSearch}
+                onChange={(e) => setIssueSearch(e.target.value)}
+                placeholder="Filter issues by title, #number, or @author…"
+                className="w-full bg-transparent text-xs text-[var(--gh-text)] placeholder-[var(--gh-subtle)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] p-0.5 text-[11px]">
+              {(['open', 'closed', 'all'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setIssueStateFilter(st)}
+                  className={`rounded px-2 py-0.5 capitalize ${
+                    issueStateFilter === st
+                      ? 'bg-[var(--gh-accent)] font-semibold text-white'
+                      : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="Filter by label"
+              value={issueLabelFilter}
+              onChange={(e) => setIssueLabelFilter(e.target.value)}
+              className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2 py-1 text-xs text-[var(--gh-text)]"
+            >
+              <option value="">All labels</option>
+              {repoLabels.map((l) => (
+                <option key={l.name} value={l.name}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by assignee"
+              value={issueAssigneeFilter}
+              onChange={(e) => setIssueAssigneeFilter(e.target.value)}
+              className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2 py-1 text-xs text-[var(--gh-text)]"
+            >
+              <option value="">All assignees</option>
+              {repoAssignees.map((a) => (
+                <option key={a} value={a}>
+                  @{a}
+                </option>
+              ))}
+            </select>
+          </div>
+
+        <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="space-y-1.5 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3 lg:col-span-5">
-            {issues.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">No open issues!</div>
+            {filteredIssues.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                No matching issues!
+              </div>
             ) : (
-              issues.map((iss) => (
+              filteredIssues.map((iss) => (
                 <button
                   key={iss.number}
                   type="button"
@@ -399,11 +857,21 @@ export function RepoWorkspaceView({
                   }`}
                 >
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--gh-text)]">
-                    <CircleDot className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <CircleDot
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        iss.state === 'closed' ? 'text-purple-400' : 'text-emerald-400'
+                      }`}
+                    />
                     <span className="truncate">#{iss.number} {iss.title}</span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--gh-subtle)]">
-                    by @{iss.user_login} · {iss.comments_count} comments
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--gh-subtle)]">
+                    <span>by @{iss.user_login}</span>
+                    <span>· {iss.comments_count} comments</span>
+                    {iss.milestone_title && (
+                      <span className="rounded bg-[var(--gh-panel)] px-1.5 py-0.5 text-[10px] text-[var(--gh-muted)]">
+                        {iss.milestone_title}
+                      </span>
+                    )}
                   </div>
                 </button>
               ))
@@ -415,24 +883,60 @@ export function RepoWorkspaceView({
               <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">Select an issue to view thread.</div>
             ) : (
               <div className="space-y-4 text-xs">
-                <div className="flex items-start justify-between gap-2 border-b border-[var(--gh-border)] pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--gh-border)] pb-3">
                   <div>
                     <h2 className="text-base font-bold text-[var(--gh-text)]">
                       #{selectedIssue.number} {selectedIssue.title}
                     </h2>
                     <div className="text-[11px] text-[var(--gh-subtle)]">
-                      Opened by @{selectedIssue.user_login} · state: {selectedIssue.state}
+                      Opened by{' '}
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile?.(selectedIssue.user_login)}
+                        className="font-semibold text-[var(--gh-accent)] hover:underline"
+                      >
+                        @{selectedIssue.user_login}
+                      </button>{' '}
+                      · state: {selectedIssue.state}
                     </div>
                   </div>
                   {signedIn && (
-                    <div className="relative flex items-center gap-1.5">
+                    <div className="relative flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setLabelPickerOpen((v) => !v)}
+                        onClick={() => {
+                          setLabelPickerOpen((v) => !v);
+                          setAssigneePickerOpen(false);
+                          setMilestonePickerOpen(false);
+                        }}
                         className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
                       >
                         <Tag className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
                         <span>Labels</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssigneePickerOpen((v) => !v);
+                          setLabelPickerOpen(false);
+                          setMilestonePickerOpen(false);
+                        }}
+                        className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        <UserCheck className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                        <span>Assignees</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMilestonePickerOpen((v) => !v);
+                          setLabelPickerOpen(false);
+                          setAssigneePickerOpen(false);
+                        }}
+                        className="flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        <Milestone className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                        <span>Milestone</span>
                       </button>
                       <button
                         type="button"
@@ -444,7 +948,7 @@ export function RepoWorkspaceView({
                         }}
                         className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 font-semibold text-[var(--gh-text)]"
                       >
-                        {selectedIssue.state === 'open' ? 'Close Issue' : 'Reopen Issue'}
+                        {selectedIssue.state === 'open' ? 'Close' : 'Reopen'}
                       </button>
 
                       {labelPickerOpen && (
@@ -496,12 +1000,123 @@ export function RepoWorkspaceView({
                           </div>
                         </div>
                       )}
+
+                      {assigneePickerOpen && (
+                        <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-surface)] p-2 shadow-xl">
+                          <div className="mb-1.5 px-1 text-[10px] font-bold uppercase text-[var(--gh-subtle)]">
+                            Assign Collaborators
+                          </div>
+                          <div className="max-h-56 space-y-1 overflow-y-auto">
+                            {repoAssignees.length === 0 ? (
+                              <div className="px-2 py-2 text-[11px] text-[var(--gh-subtle)]">No assignees available.</div>
+                            ) : (
+                              repoAssignees.map((login) => {
+                                const current = selectedIssue.assignees ?? [];
+                                const has = current.includes(login);
+                                return (
+                                  <button
+                                    key={login}
+                                    type="button"
+                                    onClick={async () => {
+                                      const next = has
+                                        ? current.filter((a) => a !== login)
+                                        : [...current, login];
+                                      const updated = await api.updateIssueMetadata(
+                                        owner,
+                                        repo,
+                                        selectedIssue.number,
+                                        { assignees: next },
+                                      );
+                                      setSelectedIssue(updated);
+                                      setIssues((prev) =>
+                                        prev.map((i) => (i.number === updated.number ? updated : i)),
+                                      );
+                                    }}
+                                    className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] ${
+                                      has ? 'bg-[var(--gh-accent-subtle)] font-semibold text-[var(--gh-text)]' : 'hover:bg-[var(--gh-panel)] text-[var(--gh-muted)]'
+                                    }`}
+                                  >
+                                    <span>@{login}</span>
+                                    {has && <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--gh-accent)]" />}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {milestonePickerOpen && (
+                        <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-surface)] p-2 shadow-xl">
+                          <div className="mb-1.5 px-1 text-[10px] font-bold uppercase text-[var(--gh-subtle)]">
+                            Set Milestone
+                          </div>
+                          <div className="max-h-56 space-y-1 overflow-y-auto">
+                            {selectedIssue.milestone_number && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const updated = await api.updateIssueMetadata(
+                                    owner,
+                                    repo,
+                                    selectedIssue.number,
+                                    { clearMilestone: true },
+                                  );
+                                  setSelectedIssue(updated);
+                                  setIssues((prev) =>
+                                    prev.map((i) => (i.number === updated.number ? updated : i)),
+                                  );
+                                  setMilestonePickerOpen(false);
+                                }}
+                                className="w-full rounded px-2 py-1 text-left text-[11px] text-red-400 hover:bg-[var(--gh-panel)]"
+                              >
+                                Clear milestone
+                              </button>
+                            )}
+                            {repoMilestones.length === 0 ? (
+                              <div className="px-2 py-2 text-[11px] text-[var(--gh-subtle)]">No open milestones.</div>
+                            ) : (
+                              repoMilestones.map((m) => {
+                                const has = selectedIssue.milestone_number === m.number;
+                                return (
+                                  <button
+                                    key={m.number}
+                                    type="button"
+                                    onClick={async () => {
+                                      const updated = await api.updateIssueMetadata(
+                                        owner,
+                                        repo,
+                                        selectedIssue.number,
+                                        { milestone: m.number },
+                                      );
+                                      setSelectedIssue(updated);
+                                      setIssues((prev) =>
+                                        prev.map((i) => (i.number === updated.number ? updated : i)),
+                                      );
+                                      setMilestonePickerOpen(false);
+                                    }}
+                                    className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] ${
+                                      has ? 'bg-[var(--gh-accent-subtle)] font-semibold text-[var(--gh-text)]' : 'hover:bg-[var(--gh-panel)] text-[var(--gh-muted)]'
+                                    }`}
+                                  >
+                                    <span className="truncate">{m.title}</span>
+                                    {has && <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--gh-accent)]" />}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {selectedIssue.labels.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
+                {/* Metadata Badges: Labels, Assignees, Milestone */}
+                {(selectedIssue.labels.length > 0 ||
+                  (selectedIssue.assignees && selectedIssue.assignees.length > 0) ||
+                  selectedIssue.milestone_title) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {selectedIssue.labels.map((lbl) => (
                       <span
                         key={lbl.name}
@@ -514,19 +1129,130 @@ export function RepoWorkspaceView({
                         {lbl.name}
                       </span>
                     ))}
+                    {(selectedIssue.assignees ?? []).map((a) => (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => onOpenProfile?.(a)}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--gh-accent)] hover:underline"
+                      >
+                        <UserCheck className="h-2.5 w-2.5" />@{a}
+                      </button>
+                    ))}
+                    {selectedIssue.milestone_title && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-0.5 text-[10px] font-semibold text-[var(--gh-muted)]">
+                        <Milestone className="h-2.5 w-2.5 text-[var(--gh-accent)]" />
+                        {selectedIssue.milestone_title}
+                      </span>
+                    )}
                   </div>
                 )}
 
-                <div className="rounded-lg bg-[var(--gh-panel)] p-4">
+                <div className="space-y-3 rounded-lg bg-[var(--gh-panel)] p-4">
                   <MarkdownView content={selectedIssue.body || '*No description provided.*'} />
+                  <ReactionBar
+                    counts={selectedIssue.reactions}
+                    signedIn={signedIn}
+                    onReact={(content) =>
+                      api.addIssueReaction(owner, repo, selectedIssue.number, content)
+                    }
+                  />
                 </div>
 
-                {issueComments.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-[var(--gh-border)] p-3.5">
-                    <div className="mb-1 font-semibold text-[var(--gh-muted)]">@{c.user_login}</div>
-                    <MarkdownView content={c.body} />
-                  </div>
-                ))}
+                {issueComments.map((c) => {
+                  const isOwn =
+                    Boolean(activeLogin) &&
+                    c.user_login.toLowerCase() === activeLogin?.toLowerCase();
+                  const isEditing = editingCommentId === c.id;
+                  return (
+                    <div key={c.id} className="space-y-2 rounded-lg border border-[var(--gh-border)] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(c.user_login)}
+                          className="font-semibold text-[var(--gh-accent)] hover:underline"
+                        >
+                          @{c.user_login}
+                        </button>
+                        <div className="flex items-center gap-2 text-[11px] text-[var(--gh-subtle)]">
+                          <span>{c.created_at.slice(0, 10)}</span>
+                          {isOwn && !isEditing && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(c.id);
+                                  setEditingCommentBody(c.body);
+                                }}
+                                className="flex items-center gap-0.5 hover:text-[var(--gh-text)]"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.deleteIssueComment(owner, repo, c.id);
+                                  setIssueComments((prev) => prev.filter((x) => x.id !== c.id));
+                                }}
+                                className="flex items-center gap-0.5 text-red-400 hover:text-red-300"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={3}
+                            value={editingCommentBody}
+                            onChange={(e) => setEditingCommentBody(e.target.value)}
+                            className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] p-2 text-[var(--gh-text)]"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingCommentId(null)}
+                              className="rounded px-2.5 py-1 text-[var(--gh-muted)]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const updated = await api.editIssueComment(
+                                  owner,
+                                  repo,
+                                  c.id,
+                                  editingCommentBody,
+                                );
+                                setIssueComments((prev) =>
+                                  prev.map((x) => (x.id === c.id ? updated : x)),
+                                );
+                                setEditingCommentId(null);
+                              }}
+                              className="rounded bg-[var(--gh-accent)] px-3 py-1 font-semibold text-white"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <MarkdownView content={c.body} />
+                      )}
+
+                      <ReactionBar
+                        counts={c.reactions}
+                        signedIn={signedIn}
+                        onReact={(content) => api.addCommentReaction(owner, repo, c.id, content)}
+                      />
+                    </div>
+                  );
+                })}
 
                 {signedIn && (
                   <div className="space-y-2 pt-2">
@@ -555,7 +1281,9 @@ export function RepoWorkspaceView({
             )}
           </div>
         </div>
-      )}
+        </div>
+        );
+      })()}
 
       {/* SECTION: INTERACTIVE DRAG-AND-DROP KANBAN BOARD */}
       {section === 'kanban' && (

@@ -1,6 +1,8 @@
 use crate::models::{
-    CloudFileContent, CommentItem, FileEntry, GistItem, IssueItem, LabelInfo, NotificationItem,
-    PrDetail, PrFileDiff, RateLimitInfo, ReleaseAsset, ReleaseItem, RepoSummary, WorkflowJobItem,
+    CheckRunItem, CloudFileContent, CodeSearchHit, CommentItem, CommitDetail, CommitSummary,
+    FileEntry, GistItem, IssueItem, LabelInfo, MilestoneInfo, NotificationItem, PrDetail,
+    PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem, RepoRefItem,
+    RepoSocialState, RepoSummary, UserEventItem, UserProfile, UserProfileBundle, WorkflowJobItem,
     WorkflowRunItem, WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -228,14 +230,20 @@ impl GitHubApi {
         owner: &str,
         repo: &str,
         path: &str,
+        git_ref: Option<&str>,
         token: Option<&str>,
     ) -> Result<CloudFileContent, String> {
         let clean = path.trim_matches('/');
-        let endpoint = if clean.eq_ignore_ascii_case("__README__") {
+        let mut endpoint = if clean.eq_ignore_ascii_case("__README__") {
             format!("/repos/{owner}/{repo}/readme")
         } else {
             format!("/repos/{owner}/{repo}/contents/{clean}")
         };
+        if let Some(r) = git_ref {
+            if !r.trim().is_empty() {
+                endpoint.push_str(&format!("?ref={}", urlencoding_simple(r.trim())));
+            }
+        }
         let val = self.request_json(Method::GET, &endpoint, token, None).await?;
         let encoding = str_field(&val, "encoding");
         let raw_b64 = str_field(&val, "content");
@@ -466,6 +474,7 @@ impl GitHubApi {
                         created_at: str_field(v, "created_at"),
                         path: None,
                         line: None,
+                        reactions: parse_reactions(&v["reactions"]),
                     })
                     .collect()
             })
@@ -520,6 +529,7 @@ impl GitHubApi {
             created_at: str_field(&v, "created_at"),
             path: None,
             line: None,
+            reactions: parse_reactions(&v["reactions"]),
         })
     }
 
@@ -645,6 +655,7 @@ impl GitHubApi {
             user_login: str_field(&v["user"], "login"),
             user_avatar: str_field(&v["user"], "avatar_url"),
             head_ref: str_field(&v["head"], "ref"),
+            head_sha: str_field(&v["head"], "sha"),
             base_ref: str_field(&v["base"], "ref"),
             additions: v["additions"].as_u64().unwrap_or(0),
             deletions: v["deletions"].as_u64().unwrap_or(0),
@@ -652,6 +663,7 @@ impl GitHubApi {
             created_at: str_field(&v, "created_at"),
             updated_at: str_field(&v, "updated_at"),
             html_url: str_field(&v, "html_url"),
+            reactions: parse_reactions(&v["reactions"]),
         })
     }
 
@@ -713,6 +725,7 @@ impl GitHubApi {
                         created_at: str_field(v, "created_at"),
                         path: v["path"].as_str().map(|s| s.to_string()),
                         line: v["line"].as_u64().or_else(|| v["original_line"].as_u64()),
+                        reactions: parse_reactions(&v["reactions"]),
                     })
                     .collect()
             })
@@ -1074,6 +1087,481 @@ impl GitHubApi {
             html_url: str_field(&v, "html_url"),
         })
     }
+
+    pub async fn list_repo_refs(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<RepoRefItem>, String> {
+        let branches_url = format!("/repos/{owner}/{repo}/branches?per_page=100");
+        let tags_url = format!("/repos/{owner}/{repo}/tags?per_page=50");
+        let (branches_res, tags_res) = tokio::join!(
+            self.request_json(Method::GET, &branches_url, token, None),
+            self.request_json(Method::GET, &tags_url, token, None)
+        );
+        let mut out = Vec::new();
+        if let Ok(val) = branches_res {
+            if let Some(arr) = val.as_array() {
+                for b in arr {
+                    out.push(RepoRefItem {
+                        name: str_field(b, "name"),
+                        sha: str_field(&b["commit"], "sha"),
+                        kind: "branch".to_string(),
+                    });
+                }
+            }
+        }
+        if let Ok(val) = tags_res {
+            if let Some(arr) = val.as_array() {
+                for t in arr {
+                    out.push(RepoRefItem {
+                        name: str_field(t, "name"),
+                        sha: str_field(&t["commit"], "sha"),
+                        kind: "tag".to_string(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn list_repo_commits(
+        &self,
+        owner: &str,
+        repo: &str,
+        git_ref: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<Vec<CommitSummary>, String> {
+        let mut endpoint = format!("/repos/{owner}/{repo}/commits?per_page=40");
+        if let Some(r) = git_ref {
+            if !r.trim().is_empty() {
+                endpoint.push_str(&format!("&sha={}", urlencoding_simple(r.trim())));
+            }
+        }
+        let val = self.request_json(Method::GET, &endpoint, token, None).await?;
+        Ok(val
+            .as_array()
+            .map(|arr| arr.iter().map(parse_commit_summary).collect())
+            .unwrap_or_default())
+    }
+
+    pub async fn get_commit_detail(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+        token: Option<&str>,
+    ) -> Result<CommitDetail, String> {
+        let v = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/commits/{}", urlencoding_simple(sha)),
+                token,
+                None,
+            )
+            .await?;
+        let summary = parse_commit_summary(&v);
+        let files = v["files"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|f| PrFileDiff {
+                        filename: str_field(f, "filename"),
+                        status: str_field(f, "status"),
+                        additions: f["additions"].as_u64().unwrap_or(0),
+                        deletions: f["deletions"].as_u64().unwrap_or(0),
+                        patch: str_field(f, "patch"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(CommitDetail {
+            summary,
+            additions: v["stats"]["additions"].as_u64().unwrap_or(0),
+            deletions: v["stats"]["deletions"].as_u64().unwrap_or(0),
+            files,
+        })
+    }
+
+    pub async fn get_repo_social_state(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: &str,
+    ) -> Result<RepoSocialState, String> {
+        let star_url = format!("/user/starred/{owner}/{repo}");
+        let watch_url = format!("/repos/{owner}/{repo}/subscription");
+        let (star_res, watch_res) = tokio::join!(
+            self.request_json(Method::GET, &star_url, Some(token), None),
+            self.request_json(Method::GET, &watch_url, Some(token), None)
+        );
+        let starred = star_res.is_ok();
+        let watching = watch_res
+            .ok()
+            .and_then(|v| v["subscribed"].as_bool())
+            .unwrap_or(false);
+        Ok(RepoSocialState { starred, watching })
+    }
+
+    pub async fn set_repo_starred(
+        &self,
+        owner: &str,
+        repo: &str,
+        starred: bool,
+        token: &str,
+    ) -> Result<(), String> {
+        let method = if starred { Method::PUT } else { Method::DELETE };
+        self.request_json(
+            method,
+            &format!("/user/starred/{owner}/{repo}"),
+            Some(token),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_repo_watching(
+        &self,
+        owner: &str,
+        repo: &str,
+        watching: bool,
+        token: &str,
+    ) -> Result<(), String> {
+        if watching {
+            self.request_json(
+                Method::PUT,
+                &format!("/repos/{owner}/{repo}/subscription"),
+                Some(token),
+                Some(serde_json::json!({ "subscribed": true, "ignored": false })),
+            )
+            .await?;
+        } else {
+            self.request_json(
+                Method::DELETE,
+                &format!("/repos/{owner}/{repo}/subscription"),
+                Some(token),
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn add_issue_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        content: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::POST,
+            &format!("/repos/{owner}/{repo}/issues/{number}/reactions"),
+            Some(token),
+            Some(serde_json::json!({ "content": content })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn add_comment_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        content: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::POST,
+            &format!("/repos/{owner}/{repo}/issues/comments/{comment_id}/reactions"),
+            Some(token),
+            Some(serde_json::json!({ "content": content })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn edit_issue_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        body: &str,
+        token: &str,
+    ) -> Result<CommentItem, String> {
+        let v = self
+            .request_json(
+                Method::PATCH,
+                &format!("/repos/{owner}/{repo}/issues/comments/{comment_id}"),
+                Some(token),
+                Some(serde_json::json!({ "body": body })),
+            )
+            .await?;
+        Ok(CommentItem {
+            id: v["id"].as_u64().unwrap_or(comment_id),
+            user_login: str_field(&v["user"], "login"),
+            user_avatar: str_field(&v["user"], "avatar_url"),
+            body: str_field(&v, "body"),
+            created_at: str_field(&v, "created_at"),
+            path: None,
+            line: None,
+            reactions: parse_reactions(&v["reactions"]),
+        })
+    }
+
+    pub async fn delete_issue_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::DELETE,
+            &format!("/repos/{owner}/{repo}/issues/comments/{comment_id}"),
+            Some(token),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_commit_check_runs(
+        &self,
+        owner: &str,
+        repo: &str,
+        head_sha: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<CheckRunItem>, String> {
+        if head_sha.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!(
+                    "/repos/{owner}/{repo}/commits/{}/check-runs?per_page=30",
+                    urlencoding_simple(head_sha)
+                ),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val["check_runs"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|c| CheckRunItem {
+                        id: c["id"].as_u64().unwrap_or(0),
+                        name: str_field(c, "name"),
+                        status: str_field(c, "status"),
+                        conclusion: c["conclusion"].as_str().map(|s| s.to_string()),
+                        html_url: str_field(c, "html_url"),
+                        started_at: str_field(c, "started_at"),
+                        completed_at: str_field(c, "completed_at"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn list_repo_milestones(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<MilestoneInfo>, String> {
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/milestones?state=open&per_page=50"),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|m| MilestoneInfo {
+                        number: m["number"].as_u64().unwrap_or(0),
+                        title: str_field(m, "title"),
+                        state: str_field(m, "state"),
+                        open_issues: m["open_issues"].as_u64().unwrap_or(0),
+                        closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn list_repo_assignees(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/assignees?per_page=50"),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|u| str_field(u, "login"))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn update_issue_metadata(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        assignees: Option<Vec<String>>,
+        milestone: Option<Option<u64>>,
+        token: &str,
+    ) -> Result<IssueItem, String> {
+        let mut payload = serde_json::Map::new();
+        if let Some(a) = assignees {
+            payload.insert("assignees".to_string(), serde_json::json!(a));
+        }
+        if let Some(m) = milestone {
+            match m {
+                Some(num) => {
+                    payload.insert("milestone".to_string(), serde_json::json!(num));
+                }
+                None => {
+                    payload.insert("milestone".to_string(), Value::Null);
+                }
+            }
+        }
+        let val = self
+            .request_json(
+                Method::PATCH,
+                &format!("/repos/{owner}/{repo}/issues/{number}"),
+                Some(token),
+                Some(Value::Object(payload)),
+            )
+            .await?;
+        Ok(parse_issue(&val, &format!("{owner}/{repo}")))
+    }
+
+    pub async fn get_user_profile_bundle(
+        &self,
+        username: &str,
+        token: Option<&str>,
+    ) -> Result<UserProfileBundle, String> {
+        let clean = urlencoding_simple(username.trim());
+        let profile_url = format!("/users/{clean}");
+        let repos_url = format!("/users/{clean}/repos?sort=updated&per_page=30");
+        let events_url = format!("/users/{clean}/events/public?per_page=20");
+        let (profile_val, repos_res, events_res) = tokio::join!(
+            self.request_json(Method::GET, &profile_url, token, None),
+            self.request_json(Method::GET, &repos_url, token, None),
+            self.request_json(Method::GET, &events_url, token, None),
+        );
+        let pv = profile_val?;
+        let profile = UserProfile {
+            login: str_field(&pv, "login"),
+            name: str_field(&pv, "name"),
+            avatar_url: str_field(&pv, "avatar_url"),
+            bio: str_field(&pv, "bio"),
+            company: str_field(&pv, "company"),
+            location: str_field(&pv, "location"),
+            blog: str_field(&pv, "blog"),
+            html_url: str_field(&pv, "html_url"),
+            kind: str_field(&pv, "type"),
+            followers: pv["followers"].as_u64().unwrap_or(0),
+            following: pv["following"].as_u64().unwrap_or(0),
+            public_repos: pv["public_repos"].as_u64().unwrap_or(0),
+            created_at: str_field(&pv, "created_at"),
+        };
+        let repos = repos_res
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| arr.iter().map(parse_repo).collect())
+            .unwrap_or_default();
+        let events = events_res
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| arr.iter().map(parse_user_event).collect())
+            .unwrap_or_default();
+
+        Ok(UserProfileBundle {
+            profile,
+            repos,
+            events,
+        })
+    }
+
+    pub async fn search_code(
+        &self,
+        query: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<CodeSearchHit>, String> {
+        let q = urlencoding_simple(query.trim());
+        let url = format!("https://api.github.com/search/code?q={q}&per_page=25");
+        let mut req = self
+            .client
+            .request(Method::GET, &url)
+            .header("Accept", "application/vnd.github.text-match+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(tok) = token {
+            if !tok.trim().is_empty() {
+                req = req.bearer_auth(tok.trim());
+            }
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| format!("Network error contacting GitHub: {e}"))?;
+        self.record_headers(&res);
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let detail = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(|s| s.to_string()))
+                .unwrap_or(text);
+            return Err(format!("GitHub HTTP {}: {}", status.as_u16(), detail));
+        }
+        let val: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        Ok(val["items"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|item| {
+                        let fragment = item["text_matches"]
+                            .as_array()
+                            .and_then(|m| m.first())
+                            .and_then(|m| m["fragment"].as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        CodeSearchHit {
+                            name: str_field(item, "name"),
+                            path: str_field(item, "path"),
+                            repo_full_name: str_field(&item["repository"], "full_name"),
+                            html_url: str_field(item, "html_url"),
+                            sha: str_field(item, "sha"),
+                            fragment,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -1118,6 +1606,108 @@ fn parse_repo(v: &Value) -> RepoSummary {
     }
 }
 
+fn parse_reactions(v: &Value) -> ReactionCounts {
+    ReactionCounts {
+        plus_one: v["+1"].as_u64().unwrap_or(0),
+        minus_one: v["-1"].as_u64().unwrap_or(0),
+        laugh: v["laugh"].as_u64().unwrap_or(0),
+        hooray: v["hooray"].as_u64().unwrap_or(0),
+        confused: v["confused"].as_u64().unwrap_or(0),
+        heart: v["heart"].as_u64().unwrap_or(0),
+        rocket: v["rocket"].as_u64().unwrap_or(0),
+        eyes: v["eyes"].as_u64().unwrap_or(0),
+        total_count: v["total_count"].as_u64().unwrap_or(0),
+    }
+}
+
+fn parse_commit_summary(v: &Value) -> CommitSummary {
+    let sha = str_field(v, "sha");
+    let short_sha = sha.chars().take(7).collect();
+    let full_msg = str_field(&v["commit"], "message");
+    let mut lines = full_msg.lines();
+    let message = lines.next().unwrap_or("").to_string();
+    let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+    let author_name = str_field(&v["commit"]["author"], "name");
+    let author_login = str_field(&v["author"], "login");
+    let author_avatar = str_field(&v["author"], "avatar_url");
+    let date = str_field(&v["commit"]["author"], "date");
+    CommitSummary {
+        sha,
+        short_sha,
+        message,
+        body,
+        author_name: if author_name.is_empty() {
+            author_login.clone()
+        } else {
+            author_name
+        },
+        author_login,
+        author_avatar,
+        date,
+        html_url: str_field(v, "html_url"),
+    }
+}
+
+pub fn format_user_event_summary(kind: &str, payload: &Value) -> String {
+    match kind {
+        "PushEvent" => {
+            let count = payload["commits"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let branch = payload["ref"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("refs/heads/");
+            if count > 0 {
+                format!("Pushed {count} commit(s) to {branch}")
+            } else {
+                format!("Pushed updates to {branch}")
+            }
+        }
+        "PullRequestEvent" => {
+            let action = str_field(payload, "action");
+            let num = payload["pull_request"]["number"].as_u64().unwrap_or(0);
+            let title = str_field(&payload["pull_request"], "title");
+            format!("{action} PR #{num}: {title}")
+        }
+        "IssuesEvent" => {
+            let action = str_field(payload, "action");
+            let num = payload["issue"]["number"].as_u64().unwrap_or(0);
+            let title = str_field(&payload["issue"], "title");
+            format!("{action} issue #{num}: {title}")
+        }
+        "IssueCommentEvent" => {
+            let num = payload["issue"]["number"].as_u64().unwrap_or(0);
+            format!("Commented on #{num}")
+        }
+        "WatchEvent" => "Starred repository".to_string(),
+        "ForkEvent" => "Forked repository".to_string(),
+        "CreateEvent" => {
+            let ref_type = str_field(payload, "ref_type");
+            let ref_name = str_field(payload, "ref");
+            format!("Created {ref_type} {ref_name}").trim().to_string()
+        }
+        "ReleaseEvent" => {
+            let tag = str_field(&payload["release"], "tag_name");
+            format!("Published release {tag}")
+        }
+        other => other.trim_end_matches("Event").to_string(),
+    }
+}
+
+fn parse_user_event(v: &Value) -> UserEventItem {
+    let kind = str_field(v, "type");
+    let summary = format_user_event_summary(&kind, &v["payload"]);
+    UserEventItem {
+        id: str_field(v, "id"),
+        kind,
+        repo_name: str_field(&v["repo"], "name"),
+        summary,
+        created_at: str_field(v, "created_at"),
+    }
+}
+
 fn parse_issue(v: &Value, repo_full_name: &str) -> IssueItem {
     let labels = v["labels"]
         .as_array()
@@ -1131,6 +1721,19 @@ fn parse_issue(v: &Value, repo_full_name: &str) -> IssueItem {
         })
         .unwrap_or_default();
 
+    let assignees = v["assignees"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|a| str_field(a, "login"))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let milestone_title = v["milestone"]["title"].as_str().map(|s| s.to_string());
+    let milestone_number = v["milestone"]["number"].as_u64();
+
     IssueItem {
         id: v["id"].as_u64().unwrap_or(0),
         number: v["number"].as_u64().unwrap_or(0),
@@ -1140,6 +1743,10 @@ fn parse_issue(v: &Value, repo_full_name: &str) -> IssueItem {
         user_login: str_field(&v["user"], "login"),
         user_avatar: str_field(&v["user"], "avatar_url"),
         labels,
+        assignees,
+        milestone_title,
+        milestone_number,
+        reactions: parse_reactions(&v["reactions"]),
         comments_count: v["comments"].as_u64().unwrap_or(0),
         created_at: str_field(v, "created_at"),
         updated_at: str_field(v, "updated_at"),

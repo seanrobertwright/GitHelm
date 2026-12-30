@@ -32,6 +32,7 @@ import { LocalWorkshopView } from './components/views/LocalWorkshopView';
 import { GitItHitsView } from './components/views/GitItHitsView';
 import { SmartInboxView } from './components/views/SmartInboxView';
 import { RepoWorkspaceView } from './components/views/RepoWorkspaceView';
+import { ProfileView } from './components/views/ProfileView';
 import {
   CloudReposGridView,
   ExplorePublicView,
@@ -368,13 +369,17 @@ export default function App() {
     setActiveTabId(id);
   };
 
-  const openRepoTab = (fullName: string, section: RepoSection = 'code') => {
+  const openRepoTab = (fullName: string, section: RepoSection = 'code', initialFilePath?: string) => {
     const clean = fullName.trim();
     if (!clean.includes('/')) return;
     const id = `repo:${clean.toLowerCase()}`;
     setTabs((prev) =>
       prev.some((t) => t.id === id)
-        ? prev.map((t) => (t.id === id ? { ...t, repoSection: section } : t))
+        ? prev.map((t) =>
+            t.id === id
+              ? { ...t, repoSection: section, initialFilePath: initialFilePath ?? t.initialFilePath }
+              : t,
+          )
         : [
             ...prev,
             {
@@ -383,6 +388,27 @@ export default function App() {
               kind: 'repo',
               repoFullName: clean,
               repoSection: section,
+              initialFilePath,
+            },
+          ],
+    );
+    setActiveTabId(id);
+  };
+
+  const openProfileTab = (username: string) => {
+    const clean = username.trim().replace(/^@/, '');
+    if (!clean) return;
+    const id = `profile:${clean.toLowerCase()}`;
+    setTabs((prev) =>
+      prev.some((t) => t.id === id)
+        ? prev
+        : [
+            ...prev,
+            {
+              id,
+              title: `@${clean}`,
+              kind: 'profile',
+              profileUsername: clean,
             },
           ],
     );
@@ -426,15 +452,27 @@ export default function App() {
       : [activeTab.title];
 
   const renderTabContent = (tab: WorkspaceTab) => {
+    if (tab.kind === 'profile' && tab.profileUsername) {
+      return (
+        <ProfileView
+          username={tab.profileUsername}
+          onOpenRepo={(fn) => openRepoTab(fn)}
+        />
+      );
+    }
+
     if (tab.kind === 'repo' && tab.repoFullName) {
       return (
         <RepoWorkspaceView
           fullName={tab.repoFullName}
           section={tab.repoSection ?? 'code'}
+          initialFilePath={tab.initialFilePath}
           signedIn={Boolean(activeAccount)}
+          activeLogin={activeAccount?.login ?? null}
           localRepos={localRepos}
           onRefreshLocalRepos={refreshLocalRepos}
           onOpenRepo={(fn) => openRepoTab(fn)}
+          onOpenProfile={openProfileTab}
           onRepoDeleted={(deleted) => {
             setMyRepos((prev) => prev.filter((r) => r.full_name !== deleted));
             setTabs((prev) => prev.filter((t) => t.repoFullName !== deleted));
@@ -760,6 +798,8 @@ export default function App() {
         attentionItems={attentionItems}
         onClose={() => setPaletteOpen(false)}
         onOpenRepo={(fn) => openRepoTab(fn)}
+        onOpenRepoFile={(fn, path) => openRepoTab(fn, 'code', path)}
+        onOpenProfile={openProfileTab}
         onNavigateRoom={openRoomTab}
         onOpenLocalRepo={(path) => {
           setSelectedLocalPath(path);

@@ -23,10 +23,12 @@ export type RepoSection =
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'room' | 'repo';
+  kind: 'room' | 'repo' | 'profile';
   room?: GlobalRoom;
   repoFullName?: string;
   repoSection?: RepoSection;
+  initialFilePath?: string;
+  profileUsername?: string;
   selectedPrNumber?: number;
   selectedIssueNumber?: number;
   pinned?: boolean;
@@ -137,6 +139,18 @@ export interface LabelInfo {
   color: string;
 }
 
+export interface ReactionCounts {
+  plus_one: number;
+  minus_one: number;
+  laugh: number;
+  hooray: number;
+  confused: number;
+  heart: number;
+  rocket: number;
+  eyes: number;
+  total_count: number;
+}
+
 export interface IssueItem {
   id: number;
   number: number;
@@ -146,6 +160,10 @@ export interface IssueItem {
   user_login: string;
   user_avatar: string;
   labels: LabelInfo[];
+  assignees?: string[];
+  milestone_title?: string | null;
+  milestone_number?: number | null;
+  reactions?: ReactionCounts;
   comments_count: number;
   created_at: string;
   updated_at: string;
@@ -162,6 +180,7 @@ export interface CommentItem {
   created_at: string;
   path?: string | null;
   line?: number | null;
+  reactions?: ReactionCounts;
 }
 
 export interface PrDetail {
@@ -175,6 +194,7 @@ export interface PrDetail {
   user_login: string;
   user_avatar: string;
   head_ref: string;
+  head_sha?: string;
   base_ref: string;
   additions: number;
   deletions: number;
@@ -182,6 +202,7 @@ export interface PrDetail {
   created_at: string;
   updated_at: string;
   html_url: string;
+  reactions?: ReactionCounts;
 }
 
 export interface PrFileDiff {
@@ -204,12 +225,100 @@ export interface DiffStatsReport {
   risk_level: 'low' | 'medium' | 'high' | string;
 }
 
+export interface CheckRunItem {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+  started_at: string;
+  completed_at: string;
+}
+
 export interface PrBundle {
   detail: PrDetail;
   files: PrFileDiff[];
   review_comments: CommentItem[];
   issue_comments: CommentItem[];
   diff_stats: DiffStatsReport;
+  check_runs?: CheckRunItem[];
+}
+
+export interface RepoRefItem {
+  name: string;
+  sha: string;
+  kind: 'branch' | 'tag' | string;
+}
+
+export interface CommitSummary {
+  sha: string;
+  short_sha: string;
+  message: string;
+  body: string;
+  author_name: string;
+  author_login: string;
+  author_avatar: string;
+  date: string;
+  html_url: string;
+}
+
+export interface CommitDetail {
+  summary: CommitSummary;
+  additions: number;
+  deletions: number;
+  files: PrFileDiff[];
+}
+
+export interface RepoSocialState {
+  starred: boolean;
+  watching: boolean;
+}
+
+export interface MilestoneInfo {
+  number: number;
+  title: string;
+  state: string;
+  open_issues: number;
+  closed_issues: number;
+}
+
+export interface UserProfile {
+  login: string;
+  name: string;
+  avatar_url: string;
+  bio: string;
+  company: string;
+  location: string;
+  blog: string;
+  html_url: string;
+  kind: string;
+  followers: number;
+  following: number;
+  public_repos: number;
+  created_at: string;
+}
+
+export interface UserEventItem {
+  id: string;
+  kind: string;
+  repo_name: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface UserProfileBundle {
+  profile: UserProfile;
+  repos: RepoSummary[];
+  events: UserEventItem[];
+}
+
+export interface CodeSearchHit {
+  name: string;
+  path: string;
+  repo_full_name: string;
+  html_url: string;
+  sha: string;
+  fragment: string;
 }
 
 export interface WorkflowStepItem {

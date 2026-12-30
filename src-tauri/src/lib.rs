@@ -11,10 +11,11 @@ pub mod updater;
 use crate::cache::OfflineCache;
 use crate::github::GitHubApi;
 use crate::models::{
-    Account, AccountPublic, AiProviderStatus, AppSettings, CloudFileContent, CommentItem,
-    DeviceFlowStart, DiffStatsReport, EngineTelemetry, FileEntry, GistItem, GitItDocument,
-    GitItHit, IssueItem, LabelInfo, LocalAuthDetection, LocalRepoStatus, NotificationItem,
-    ReleaseItem, RepoSummary, SearchCandidate, SearchResponse, WorkflowJobItem, WorkflowRunItem,
+    Account, AccountPublic, AiProviderStatus, AppSettings, CloudFileContent, CodeSearchHit,
+    CommentItem, CommitDetail, CommitSummary, DeviceFlowStart, EngineTelemetry, FileEntry,
+    GistItem, GitItDocument, GitItHit, IssueItem, LabelInfo, LocalAuthDetection, LocalRepoStatus,
+    MilestoneInfo, NotificationItem, ReleaseItem, RepoRefItem, RepoSocialState, RepoSummary,
+    SearchCandidate, SearchResponse, UserProfileBundle, WorkflowJobItem, WorkflowRunItem,
 };
 use std::sync::Mutex;
 use tauri::{
@@ -356,12 +357,13 @@ async fn read_cloud_file(
     owner: String,
     repo: String,
     path: String,
+    git_ref: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<CloudFileContent, String> {
     let tok = state.active_token();
     state
         .github
-        .get_cloud_file(&owner, &repo, &path, tok.as_deref())
+        .get_cloud_file(&owner, &repo, &path, git_ref.as_deref(), tok.as_deref())
         .await
 }
 
@@ -620,6 +622,235 @@ async fn check_for_updates(state: State<'_, AppState>) -> Result<updater::Update
 }
 
 #[tauri::command]
+async fn list_repo_refs(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RepoRefItem>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_refs(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn list_repo_commits(
+    owner: String,
+    repo: String,
+    git_ref: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<CommitSummary>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_commits(&owner, &repo, git_ref.as_deref(), tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn get_commit_detail(
+    owner: String,
+    repo: String,
+    sha: String,
+    state: State<'_, AppState>,
+) -> Result<CommitDetail, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .get_commit_detail(&owner, &repo, &sha, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn get_repo_social_state(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<RepoSocialState, String> {
+    let Some(tok) = state.active_token() else {
+        return Ok(RepoSocialState {
+            starred: false,
+            watching: false,
+        });
+    };
+    state
+        .github
+        .get_repo_social_state(&owner, &repo, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn set_repo_starred(
+    owner: String,
+    repo: String,
+    starred: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to star or unstar repositories.".to_string())?;
+    state
+        .github
+        .set_repo_starred(&owner, &repo, starred, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn set_repo_watching(
+    owner: String,
+    repo: String,
+    watching: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to watch or unwatch repositories.".to_string())?;
+    state
+        .github
+        .set_repo_watching(&owner, &repo, watching, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn add_issue_reaction(
+    owner: String,
+    repo: String,
+    number: u64,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to react.".to_string())?;
+    state
+        .github
+        .add_issue_reaction(&owner, &repo, number, &content, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn add_comment_reaction(
+    owner: String,
+    repo: String,
+    comment_id: u64,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to react.".to_string())?;
+    state
+        .github
+        .add_comment_reaction(&owner, &repo, comment_id, &content, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn edit_issue_comment(
+    owner: String,
+    repo: String,
+    comment_id: u64,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<CommentItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to edit comments.".to_string())?;
+    state
+        .github
+        .edit_issue_comment(&owner, &repo, comment_id, &body, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn delete_issue_comment(
+    owner: String,
+    repo: String,
+    comment_id: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to delete comments.".to_string())?;
+    state
+        .github
+        .delete_issue_comment(&owner, &repo, comment_id, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn list_repo_milestones(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<MilestoneInfo>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_milestones(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn list_repo_assignees(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_assignees(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn update_issue_metadata(
+    owner: String,
+    repo: String,
+    number: u64,
+    assignees: Option<Vec<String>>,
+    milestone: Option<u64>,
+    clear_milestone: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<IssueItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to update issue assignees or milestone.".to_string())?;
+    let milestone_opt = if clear_milestone.unwrap_or(false) {
+        Some(None)
+    } else {
+        milestone.map(Some)
+    };
+    state
+        .github
+        .update_issue_metadata(&owner, &repo, number, assignees, milestone_opt, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn get_user_profile(
+    username: String,
+    state: State<'_, AppState>,
+) -> Result<UserProfileBundle, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .get_user_profile_bundle(&username, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn search_github_code(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<CodeSearchHit>, String> {
+    let tok = state.active_token();
+    state.github.search_code(&query, tok.as_deref()).await
+}
+
+#[tauri::command]
 async fn list_pull_requests(
     owner: String,
     repo: String,
@@ -668,7 +899,13 @@ async fn get_pull_request_bundle(
         .iter()
         .map(|f| format!("diff --git a/{0} b/{0}\n{1}\n", f.filename, f.patch))
         .collect();
-    let diff_stats: DiffStatsReport = blood_engine::analyze_diff_with_blood(&combined_patch).await;
+    let (diff_stats, check_runs_res) = tokio::join!(
+        blood_engine::analyze_diff_with_blood(&combined_patch),
+        state
+            .github
+            .list_commit_check_runs(&owner, &repo, &detail.head_sha, tok.as_deref()),
+    );
+    let check_runs = check_runs_res.unwrap_or_default();
 
     Ok(serde_json::json!({
         "detail": detail,
@@ -676,6 +913,7 @@ async fn get_pull_request_bundle(
         "review_comments": review_comments,
         "issue_comments": issue_comments,
         "diff_stats": diff_stats,
+        "check_runs": check_runs,
     }))
 }
 
@@ -1300,6 +1538,21 @@ pub fn run() {
             update_issue_labels,
             send_desktop_toast,
             check_for_updates,
+            list_repo_refs,
+            list_repo_commits,
+            get_commit_detail,
+            get_repo_social_state,
+            set_repo_starred,
+            set_repo_watching,
+            add_issue_reaction,
+            add_comment_reaction,
+            edit_issue_comment,
+            delete_issue_comment,
+            list_repo_milestones,
+            list_repo_assignees,
+            update_issue_metadata,
+            get_user_profile,
+            search_github_code,
             list_pull_requests,
             get_pull_request_bundle,
             review_pull_request,
@@ -1441,5 +1694,22 @@ mod tests {
         assert!(updater::is_newer_version("0.1.0", "0.1.1"));
         assert!(!updater::is_newer_version("0.1.0", "v0.1.0"));
         assert!(!updater::is_newer_version("0.2.0", "v0.1.9"));
+    }
+
+    #[test]
+    fn formats_user_activity_events_cleanly() {
+        let push = serde_json::json!({
+            "ref": "refs/heads/main",
+            "commits": [{}, {}]
+        });
+        assert_eq!(
+            github::format_user_event_summary("PushEvent", &push),
+            "Pushed 2 commit(s) to main"
+        );
+        let rel = serde_json::json!({ "release": { "tag_name": "v0.2.0" } });
+        assert_eq!(
+            github::format_user_event_summary("ReleaseEvent", &rel),
+            "Published release v0.2.0"
+        );
     }
 }
