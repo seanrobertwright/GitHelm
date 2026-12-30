@@ -12,10 +12,11 @@ use crate::cache::OfflineCache;
 use crate::github::GitHubApi;
 use crate::models::{
     Account, AccountPublic, AiProviderStatus, AppSettings, CloudFileContent, CodeSearchHit,
-    CommentItem, CommitDetail, CommitSummary, DeviceFlowStart, EngineTelemetry, FileEntry,
-    GistItem, GitItDocument, GitItHit, IssueItem, LabelInfo, LocalAuthDetection, LocalRepoStatus,
-    MilestoneInfo, NotificationItem, ReleaseItem, RepoRefItem, RepoSocialState, RepoSummary,
-    SearchCandidate, SearchResponse, UserProfileBundle, WorkflowJobItem, WorkflowRunItem,
+    CommentItem, CommitDetail, CommitSummary, DeviceFlowStart, DiscussionComment, DiscussionItem,
+    DiscussionsBundle, EngineTelemetry, FileEntry, GistItem, GitItDocument, GitItHit, IssueItem,
+    LabelInfo, LocalAuthDetection, LocalRepoStatus, MilestoneInfo, NotificationItem, ReleaseItem,
+    RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, SearchCandidate, SearchResponse,
+    UserProfileBundle, WikiPage, WorkflowJobItem, WorkflowRunItem,
 };
 use std::sync::Mutex;
 use tauri::{
@@ -89,12 +90,56 @@ impl AppState {
         auth::save_accounts(&active, &accounts)?;
         Ok(auth::to_public_accounts(&active, &accounts))
     }
+
+    async fn refresh_gh_cli_token_if_needed(&self) {
+        let needs_refresh = {
+            let active = self.active_login.lock().ok().and_then(|g| g.clone());
+            let accs = match self.accounts.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            accs.iter().any(|a| {
+                a.auth_source == "gh_cli"
+                    && (active.as_deref() == Some(a.login.as_str()) || active.is_none())
+            })
+        };
+        if !needs_refresh {
+            return;
+        }
+        if let Some((fresh_tok, login_hint)) = auth::probe_gh_cli_token().await {
+            let mut changed = false;
+            let (active_snapshot, accounts_snapshot) = {
+                let active = self.active_login.lock().ok().and_then(|g| g.clone());
+                let mut accs = match self.accounts.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                for acc in accs.iter_mut() {
+                    if acc.auth_source == "gh_cli" {
+                        let matches_hint = login_hint
+                            .as_deref()
+                            .map(|h| h.eq_ignore_ascii_case(&acc.login))
+                            .unwrap_or(true);
+                        if matches_hint && acc.token != fresh_tok {
+                            acc.token = fresh_tok.clone();
+                            changed = true;
+                        }
+                    }
+                }
+                (active, accs.clone())
+            };
+            if changed {
+                let _ = auth::save_accounts(&active_snapshot, &accounts_snapshot);
+            }
+        }
+    }
 }
 
 #[tauri::command]
 async fn get_bootstrap_state(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
+    state.refresh_gh_cli_token_if_needed().await;
     let active = state.active_login.lock().map_err(|e| e.to_string())?.clone();
     let accounts_pub = {
         let accs = state.accounts.lock().map_err(|e| e.to_string())?;
@@ -851,6 +896,91 @@ async fn search_github_code(
 }
 
 #[tauri::command]
+async fn list_repo_discussions(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<DiscussionsBundle, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to browse GitHub Discussions (GitHub GraphQL requires auth).".to_string())?;
+    state
+        .github
+        .list_repo_discussions(&owner, &repo, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn get_discussion_comments(
+    owner: String,
+    repo: String,
+    number: u64,
+    state: State<'_, AppState>,
+) -> Result<Vec<DiscussionComment>, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to read discussion replies.".to_string())?;
+    state
+        .github
+        .get_discussion_comments(&owner, &repo, number, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn create_repo_discussion(
+    repo_node_id: String,
+    category_id: String,
+    title: String,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<DiscussionItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to start a discussion.".to_string())?;
+    state
+        .github
+        .create_discussion(&repo_node_id, &category_id, &title, &body, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn reply_to_discussion(
+    discussion_id: String,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<DiscussionComment, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to reply to a discussion.".to_string())?;
+    state
+        .github
+        .add_discussion_comment(&discussion_id, &body, &tok)
+        .await
+}
+
+#[tauri::command]
+async fn get_repo_insights(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<RepoInsightsBundle, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .get_repo_insights(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn list_wiki_pages(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<WikiPage>, String> {
+    state.github.fetch_wiki_pages(&owner, &repo).await
+}
+
+#[tauri::command]
 async fn list_pull_requests(
     owner: String,
     repo: String,
@@ -1553,6 +1683,12 @@ pub fn run() {
             update_issue_metadata,
             get_user_profile,
             search_github_code,
+            list_repo_discussions,
+            get_discussion_comments,
+            create_repo_discussion,
+            reply_to_discussion,
+            get_repo_insights,
+            list_wiki_pages,
             list_pull_requests,
             get_pull_request_bundle,
             review_pull_request,

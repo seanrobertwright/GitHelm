@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -619,7 +619,11 @@ export function PrReviewPanel({
           ) : (
           <div className="flex flex-1 overflow-hidden">
             <div className="w-64 shrink-0 overflow-y-auto border-r border-[var(--gh-border)] bg-[var(--gh-surface)] p-2">
-              {bundle.files.map((f) => (
+              {bundle.files.map((f) => {
+                const fileCommentCount = bundle.review_comments.filter(
+                  (c) => c.path === f.filename,
+                ).length;
+                return (
                 <button
                   key={f.filename}
                   type="button"
@@ -630,15 +634,21 @@ export function PrReviewPanel({
                       : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
                   }`}
                 >
-                  <span className="truncate" title={f.filename}>
-                    {f.filename}
+                  <span className="flex min-w-0 items-center gap-1.5 truncate" title={f.filename}>
+                    <span className="truncate">{f.filename}</span>
+                    {fileCommentCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-[var(--gh-accent)] px-1.5 py-0.2 text-[9px] font-bold text-white">
+                        {fileCommentCount}
+                      </span>
+                    )}
                   </span>
                   <span className="tabular-nums ml-1 shrink-0 text-[10px]">
                     <span className="text-emerald-400">+{f.additions}</span>{' '}
                     <span className="text-red-400">-{f.deletions}</span>
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
 
             <div className="flex-1 overflow-auto bg-[var(--gh-canvas)] p-3">
@@ -664,15 +674,22 @@ export function PrReviewPanel({
               ) : (
                 <table className="w-full border-collapse font-mono text-xs">
                   <tbody>
-                    {sideRows.map((row, idx) =>
-                      row.kind === 'hunk' ? (
+                    {sideRows.map((row, idx) => {
+                      const lineComments =
+                        row.rightNum != null
+                          ? bundle.review_comments.filter(
+                              (c) => c.path === selectedFile.filename && c.line === row.rightNum,
+                            )
+                          : [];
+                      return row.kind === 'hunk' ? (
                         <tr key={idx} className="bg-[var(--gh-panel)] text-[var(--gh-accent)]">
                           <td colSpan={4} className="px-3 py-1 font-semibold">
                             {row.leftText}
                           </td>
                         </tr>
                       ) : (
-                        <tr key={idx} className="border-b border-[var(--gh-border)]/30">
+                        <Fragment key={idx}>
+                        <tr className="border-b border-[var(--gh-border)]/30">
                           <td className="tabular-nums w-10 select-none px-2 text-right text-[10px] text-[var(--gh-subtle)]">
                             {row.leftNum ?? ''}
                           </td>
@@ -719,8 +736,48 @@ export function PrReviewPanel({
                             }}
                           />
                         </tr>
-                      ),
-                    )}
+                        {lineComments.length > 0 && (
+                          <tr>
+                            <td colSpan={4} className="bg-[var(--gh-surface)] px-4 py-2 font-sans">
+                              <div className="space-y-2 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] p-3">
+                                {lineComments.map((lc) => (
+                                  <div key={lc.id} className="text-xs">
+                                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenProfile?.(lc.user_login)}
+                                        className="font-semibold text-[var(--gh-accent)] hover:underline"
+                                      >
+                                        @{lc.user_login}
+                                      </button>
+                                      <span className="text-[var(--gh-subtle)]">
+                                        line {lc.line} · {lc.created_at.slice(0, 10)}
+                                      </span>
+                                    </div>
+                                    <MarkdownView content={lc.body} />
+                                  </div>
+                                ))}
+                                {signedIn && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setInlineTarget({
+                                        path: selectedFile.filename,
+                                        line: row.rightNum!,
+                                      })
+                                    }
+                                    className="text-[11px] font-semibold text-[var(--gh-accent)] hover:underline"
+                                  >
+                                    + Reply to this line
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

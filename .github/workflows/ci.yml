@@ -60,6 +60,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+      - name: Prepare sidecar resource placeholder for tauri-build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
+          New-Item -ItemType File -Force -Path "src-tauri\binaries\githelm-engine.exe" | Out-Null
       - name: Run Rust unit tests
         working-directory: src-tauri
         run: cargo test

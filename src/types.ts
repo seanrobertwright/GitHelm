@@ -15,6 +15,9 @@ export type RepoSection =
   | 'local-changes'
   | 'issues'
   | 'prs'
+  | 'discussions'
+  | 'wiki'
+  | 'insights'
   | 'checks'
   | 'kanban'
   | 'releases'
@@ -319,6 +322,68 @@ export interface CodeSearchHit {
   html_url: string;
   sha: string;
   fragment: string;
+}
+
+export interface DiscussionCategory {
+  id: string;
+  name: string;
+  emoji: string;
+}
+
+export interface DiscussionItem {
+  id: string;
+  number: number;
+  title: string;
+  body: string;
+  author_login: string;
+  category_name: string;
+  category_emoji: string;
+  comments_count: number;
+  upvote_count: number;
+  is_answered: boolean;
+  created_at: string;
+  html_url: string;
+}
+
+export interface DiscussionComment {
+  id: string;
+  author_login: string;
+  body: string;
+  is_answer: boolean;
+  created_at: string;
+}
+
+export interface DiscussionsBundle {
+  enabled: boolean;
+  repo_node_id: string;
+  categories: DiscussionCategory[];
+  discussions: DiscussionItem[];
+}
+
+export interface WikiPage {
+  slug: string;
+  title: string;
+  filename: string;
+  content: string;
+}
+
+export interface LanguageShare {
+  name: string;
+  bytes: number;
+  percent: number;
+}
+
+export interface ContributorItem {
+  login: string;
+  avatar_url: string;
+  contributions: number;
+  html_url: string;
+}
+
+export interface RepoInsightsBundle {
+  languages: LanguageShare[];
+  contributors: ContributorItem[];
+  weekly_commits: number[];
 }
 
 export interface WorkflowStepItem {
