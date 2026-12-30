@@ -90,12 +90,56 @@ impl AppState {
         auth::save_accounts(&active, &accounts)?;
         Ok(auth::to_public_accounts(&active, &accounts))
     }
+
+    async fn refresh_gh_cli_token_if_needed(&self) {
+        let needs_refresh = {
+            let active = self.active_login.lock().ok().and_then(|g| g.clone());
+            let accs = match self.accounts.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            accs.iter().any(|a| {
+                a.auth_source == "gh_cli"
+                    && (active.as_deref() == Some(a.login.as_str()) || active.is_none())
+            })
+        };
+        if !needs_refresh {
+            return;
+        }
+        if let Some((fresh_tok, login_hint)) = auth::probe_gh_cli_token().await {
+            let mut changed = false;
+            let (active_snapshot, accounts_snapshot) = {
+                let active = self.active_login.lock().ok().and_then(|g| g.clone());
+                let mut accs = match self.accounts.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                for acc in accs.iter_mut() {
+                    if acc.auth_source == "gh_cli" {
+                        let matches_hint = login_hint
+                            .as_deref()
+                            .map(|h| h.eq_ignore_ascii_case(&acc.login))
+                            .unwrap_or(true);
+                        if matches_hint && acc.token != fresh_tok {
+                            acc.token = fresh_tok.clone();
+                            changed = true;
+                        }
+                    }
+                }
+                (active, accs.clone())
+            };
+            if changed {
+                let _ = auth::save_accounts(&active_snapshot, &accounts_snapshot);
+            }
+        }
+    }
 }
 
 #[tauri::command]
 async fn get_bootstrap_state(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
+    state.refresh_gh_cli_token_if_needed().await;
     let active = state.active_login.lock().map_err(|e| e.to_string())?.clone();
     let accounts_pub = {
         let accs = state.accounts.lock().map_err(|e| e.to_string())?;
