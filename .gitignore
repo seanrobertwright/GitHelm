@@ -1,0 +1,32 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/binaries/githelm-engine*
+
+# Blood local build artifacts
+engine/.blood/
+engine/target/
+*.exe
+*.pdb
+*.dll
+*.so
+*.dylib
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+token.bin

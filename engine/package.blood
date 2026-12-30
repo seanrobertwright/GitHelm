@@ -1,0 +1,4 @@
+Package {
+    name: "githelm_engine"
+    entry: "githelm_engine.main"
+}

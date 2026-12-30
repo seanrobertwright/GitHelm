@@ -1,0 +1,126 @@
+namespace githelm_engine
+
+/// One discovered local Git repository from direct `.git/HEAD` inspection.
+@derive(std.Json, Eq, Show)
+pub struct DiscoveredRepo {
+    pub name: str
+    pub path: str
+    pub branch: str
+    pub detached: bool
+}
+
+/// JSON output from `githelm-engine scan <root>...`.
+@derive(std.Json, Eq, Show)
+pub struct ScanResponse {
+    pub ok: bool
+    pub engine: str
+    pub roots_scanned: u64
+    pub repos: Vec<DiscoveredRepo>
+}
+
+/// Parses the contents of a `.git/HEAD` file into `(branch_or_short_sha, is_detached)`.
+pub fn parse_git_head(raw: str) -> (str, bool) {
+    let trimmed = raw.trim()
+    let prefix = "ref: refs/heads/"
+    if trimmed.starts_with(prefix) {
+        let branch = trimmed[prefix.len()..trimmed.len()].clone()
+        (branch, false)
+    } else if trimmed.len() >= 8 {
+        (trimmed[0..8].clone(), true)
+    } else if trimmed.is_empty() {
+        ("unknown", true)
+    } else {
+        (trimmed, true)
+    }
+}
+
+priv fn basename_of(p: str) -> str {
+    let norm = p.replace("\\", "/")
+    let end = norm.len()
+    while end > 0 && norm.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == 0 { return p.clone() }
+    let trimmed = norm[0..end].clone()
+    let last_sep: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' {
+            last_sep = .Some(i)
+        }
+    }
+    if last_sep is .Some(idx) {
+        trimmed[(idx + 1)..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+}
+
+priv fn probe_git_dir(dir: str) -> Option<DiscoveredRepo> needs { std.sys.Fs } {
+    let git_dir = std.path.join(dir, ".git")
+    let head_path = std.path.join(git_dir, "HEAD")
+    let exists = (try std.sys.Fs.exists(head_path)).ok() ?? false
+    if !exists {
+        return .None
+    }
+    let head_text = (try std.sys.Fs.read_text(head_path)).ok() ?? ""
+    let parsed = parse_git_head(head_text)
+    .Some(DiscoveredRepo {
+        name: basename_of(dir),
+        path: dir.clone(),
+        branch: parsed.0,
+        detached: parsed.1,
+    })
+}
+
+priv fn should_skip_dir(name: str) -> bool {
+    name.is_empty() || name.byte(0) == '.' || name == "node_modules" || name == "target" || name == "dist" || name == "bin" || name == "obj"
+}
+
+/// Scans workspace roots (depth 0..=2) for `.git/HEAD` repositories without spawning `git`.
+pub fn scan_workspace_roots(roots: Vec<str>) -> ScanResponse needs { std.sys.Fs } {
+    let found: Vec<DiscoveredRepo> = []
+    let seen: Set<str> = Set.new()
+
+    for root in roots {
+        if root.trim().is_empty() { continue }
+        if probe_git_dir(root) is .Some(direct) {
+            if seen.insert(direct.path.clone()) {
+                found.push(direct)
+            }
+            continue
+        }
+        let entries_opt = (try std.sys.Fs.list(root)).ok()
+        let .Some(entries) = entries_opt else { continue }
+        for entry in entries {
+            if !(entry.kind is .Dir) || should_skip_dir(entry.name) { continue }
+            let child = std.path.join(root, entry.name)
+            if probe_git_dir(child) is .Some(repo) {
+                if seen.insert(repo.path.clone()) {
+                    found.push(repo)
+                }
+                continue
+            }
+            let sub_opt = (try std.sys.Fs.list(child)).ok()
+            if sub_opt is .Some(subs) {
+                for sub in subs {
+                    if !(sub.kind is .Dir) || should_skip_dir(sub.name) { continue }
+                    let grand = std.path.join(child, sub.name)
+                    if probe_git_dir(grand) is .Some(grepo) {
+                        if seen.insert(grepo.path.clone()) {
+                            found.push(grepo)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    found.sort_by { a, b => a.name.cmp(b.name) }
+
+    ScanResponse {
+        ok: true,
+        engine: "blood-0.0.26",
+        roots_scanned: roots.len(),
+        repos: found,
+    }
+}

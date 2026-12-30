@@ -1,0 +1,156 @@
+namespace githelm_engine
+
+/// One searchable entity (repo, issue, pull request, Git-It bookmark, gist, or command).
+@derive(std.Json, Eq, Show)
+pub struct SearchCandidate {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub subtitle: str = ""
+    pub tags: Vec<str> = []
+}
+
+/// Batch fuzzy-search request payload passed over stdin or file.
+@derive(std.Json, Eq, Show)
+pub struct SearchQuery {
+    pub query: str
+    pub limit: u64 = 25
+    pub items: Vec<SearchCandidate>
+}
+
+/// Ranked match returned by the Blood fuzzy scorer.
+@derive(std.Json, Eq, Show)
+pub struct SearchHit {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub subtitle: str
+    pub score: u64
+}
+
+/// Full JSON response from `githelm-engine search`.
+@derive(std.Json, Eq, Show)
+pub struct SearchResponse {
+    pub ok: bool
+    pub engine: str
+    pub total_scanned: u64
+    pub matches: Vec<SearchHit>
+}
+
+priv fn is_word_boundary(prev: u8) -> bool {
+    prev == '/' || prev == '-' || prev == '_' || prev == '.' || prev == ' ' || prev == ':'
+}
+
+/// Computes a fast fuzzy subsequence score with bonuses for consecutive characters
+/// and word-boundary matches (e.g. `gh` -> `GitHelm` or `srw/gh`).
+priv fn fuzzy_subsequence_score(hay_lo: str, needle_lo: str) -> u64 {
+    if needle_lo.is_empty() { return 1 }
+    if needle_lo.len() > hay_lo.len() { return 0 }
+
+    let ni: u64 = 0
+    let hi: u64 = 0
+    let score: u64 = 0
+    let streak: u64 = 0
+
+    while hi < hay_lo.len() && ni < needle_lo.len() {
+        if hay_lo.byte(hi) == needle_lo.byte(ni) {
+            score += 12
+            if hi == 0 || is_word_boundary(hay_lo.byte(hi - 1)) {
+                score += 22
+            }
+            if streak > 0 {
+                score += streak * 14
+            }
+            streak += 1
+            ni += 1
+        } else {
+            streak = 0
+        }
+        hi += 1
+    }
+
+    if ni == needle_lo.len() { score } else { 0 }
+}
+
+/// Scores a single candidate against a normalized lowercase query string.
+pub fn score_candidate(item: SearchCandidate, raw_query: str) -> u64 {
+    let q = std.text.ascii_lower_str(raw_query.trim())
+    if q.is_empty() { return 100 }
+
+    let title_lo = std.text.ascii_lower_str(item.title)
+    let sub_lo = std.text.ascii_lower_str(item.subtitle)
+    let score: u64 = 0
+
+    if title_lo == q {
+        score += 1000
+    } else if title_lo.starts_with(q) {
+        score += 720
+    } else if title_lo.contains("/$q") {
+        score += 680
+    } else if title_lo.contains(q) {
+        score += 480
+    } else {
+        let fz = fuzzy_subsequence_score(title_lo, q)
+        score += fz
+    }
+
+    if !sub_lo.is_empty() {
+        if sub_lo.contains(q) {
+            score += 180
+        } else {
+            let sub_fz = fuzzy_subsequence_score(sub_lo, q)
+            if sub_fz > 0 {
+                score += sub_fz / 3
+            }
+        }
+    }
+
+    for tag in item.tags {
+        let tag_lo = std.text.ascii_lower_str(tag)
+        if tag_lo == q {
+            score += 340
+        } else if tag_lo.starts_with(q) {
+            score += 210
+        } else if tag_lo.contains(q) {
+            score += 120
+        }
+    }
+
+    score
+}
+
+/// Ranks all matching candidates in descending score order up to `req.limit`.
+pub fn run_search(req: SearchQuery) -> SearchResponse {
+    let total = req.items.len()
+    let cap = if req.limit == 0 { 25 } else { req.limit }
+    let hits: Vec<SearchHit> = []
+
+    for item in req.items {
+        let s = score_candidate(item, req.query)
+        if s > 0 {
+            hits.push(SearchHit {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                title: item.title.clone(),
+                subtitle: item.subtitle.clone(),
+                score: s,
+            })
+        }
+    }
+
+    hits.sort_by { a, b =>
+        let primary = b.score.cmp(a.score)
+        if primary is .Equal { a.title.cmp(b.title) } else { primary }
+    }
+
+    if hits.len() > cap {
+        hits.truncate(cap)
+    }
+
+    SearchResponse {
+        ok: true,
+        engine: "blood-0.0.26",
+        total_scanned: total,
+        matches: hits,
+    }
+}

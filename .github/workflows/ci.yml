@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-and-clipper:
+    name: Frontend, Vitest & Chrome Clipper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - name: Syntax-check Chrome Clipper MV3 scripts
+        run: |
+          node --check extension/lib/github.js
+          node --check extension/background.js
+          node --check extension/content.js
+          node --check extension/options.js
+
+  blood-engine:
+    name: Blood Native Core Engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood compiler
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, lint, test & build Blood engine
+        working-directory: engine
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test
+          blood build githelm_engine.main -o githelm-engine
+          ./githelm-engine health
+
+  tauri-rust:
+    name: Tauri v2 Rust Backend (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test

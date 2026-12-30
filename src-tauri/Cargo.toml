@@ -1,0 +1,28 @@
+[package]
+name = "githelm"
+version = "0.1.0"
+description = "Cross-platform crimson-dark desktop command deck for GitHub"
+authors = ["Sean Robert Wright"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "githelm_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "fs", "io-util"] }
+base64 = "0.22"
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }

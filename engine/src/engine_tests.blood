@@ -1,0 +1,76 @@
+namespace githelm_engine
+
+test "fuzzy scorer ranks exact, prefix, word-boundary, and tag matches accurately" {
+    let items: Vec<SearchCandidate> = [
+        SearchCandidate {
+            id: "1",
+            kind: "repo",
+            title: "seanrobertwright/GitHelm",
+            subtitle: "Crimson-dark desktop command deck for GitHub",
+            tags: ["tauri", "blood", "desktop"],
+        },
+        SearchCandidate {
+            id: "2",
+            kind: "hit",
+            title: "anomalyco/blood",
+            subtitle: "A stupidly fast language for building anything",
+            tags: ["compiler", "wasm"],
+        },
+        SearchCandidate {
+            id: "3",
+            kind: "repo",
+            title: "seanrobertwright/Git-It",
+            subtitle: "Bookmark GitHub repositories into hits.json",
+            tags: ["bookmarks", "chrome"],
+        },
+    ]
+
+    let res = run_search(SearchQuery { query: "githelm", limit: 10, items: items.clone() })
+    assert res.ok
+    assert res.matches.len() >= 1
+    assert res.matches[0].id == "1"
+
+    let tag_res = run_search(SearchQuery { query: "wasm", limit: 10, items })
+    assert tag_res.matches.len() == 1
+    assert tag_res.matches[0].title == "anomalyco/blood"
+}
+
+test "diff analyzer counts lines, hunks, files, and flags auth risk" {
+    let sample = """
+diff --git a/src/auth.rs b/src/auth.rs
+index 1111111..2222222 100644
+--- a/src/auth.rs
++++ b/src/auth.rs
+@@ -10,4 +10,5 @@
+-let old_url = "http://localhost";
++let oauth_token = load_keychain();
++let api_url = "https://api.github.com";
+"""
+    let stats = analyze_diff(sample)
+    assert stats.ok
+    assert stats.files_touched == 1
+    assert stats.hunks == 1
+    assert stats.additions == 2
+    assert stats.deletions == 1
+    assert stats.touches_auth_or_secrets
+    assert stats.risk_level == "high"
+}
+
+test "workspace scanner discovers local git repos and parses HEAD in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/projects/GitHelm/.git")?
+        std.sys.write_text("/projects/GitHelm/.git/HEAD", "ref: refs/heads/feat/githelm-v1\n")?
+        std.sys.Fs.make_dir_all("/projects/Git-It/.git")?
+        std.sys.write_text("/projects/Git-It/.git/HEAD", "a1b2c3d4e5f67890\n")?
+
+        let res = scan_workspace_roots(["/projects"])
+        assert res.ok
+        assert res.repos.len() == 2
+        assert res.repos[0].name == "Git-It"
+        assert res.repos[0].detached
+        assert res.repos[0].branch == "a1b2c3d4"
+        assert res.repos[1].name == "GitHelm"
+        assert !res.repos[1].detached
+        assert res.repos[1].branch == "feat/githelm-v1"
+    }
+}

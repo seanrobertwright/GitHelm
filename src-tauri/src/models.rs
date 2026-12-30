@@ -1,0 +1,379 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub login: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub html_url: String,
+    pub auth_source: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountPublic {
+    pub login: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub html_url: String,
+    pub auth_source: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalAuthDetection {
+    pub gh_cli_available: bool,
+    pub gh_cli_login: Option<String>,
+    pub git_it_available: bool,
+    pub git_it_owner: Option<String>,
+    pub git_it_repo: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceFlowStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RateLimitInfo {
+    pub limit: u64,
+    pub remaining: u64,
+    pub reset_epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineTelemetry {
+    pub blood_available: bool,
+    pub blood_version: String,
+    pub last_search_ms: f64,
+    pub last_scan_ms: f64,
+    pub offline_cache_entries: usize,
+    pub offline_last_synced: Option<String>,
+    pub rate_limit: RateLimitInfo,
+    pub active_ai_provider: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub workspace_roots: Vec<String>,
+    pub git_it_owner: String,
+    pub git_it_repo: String,
+    pub oauth_client_id: String,
+    pub preferred_ai_provider: String,
+    pub ai_api_key: String,
+    pub theme: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let mut roots = Vec::new();
+        if std::path::Path::new("E:\\Projects").exists() {
+            roots.push("E:\\Projects".to_string());
+        } else if let Some(home) = dirs::home_dir() {
+            let p = home.join("Projects");
+            if p.exists() {
+                roots.push(p.to_string_lossy().to_string());
+            }
+        }
+        Self {
+            workspace_roots: roots,
+            git_it_owner: String::new(),
+            git_it_repo: "my-hits".to_string(),
+            // Official public GitHub CLI OAuth Client ID fallback when custom ID is unset
+            oauth_client_id: "178c6fc778ccc68e1d6a".to_string(),
+            preferred_ai_provider: "auto".to_string(),
+            ai_api_key: String::new(),
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSummary {
+    pub id: u64,
+    pub full_name: String,
+    pub name: String,
+    pub owner: String,
+    pub owner_avatar: String,
+    pub description: String,
+    pub private: bool,
+    pub fork: bool,
+    pub html_url: String,
+    pub language: String,
+    pub stargazers_count: u64,
+    pub forks_count: u64,
+    pub open_issues_count: u64,
+    pub default_branch: String,
+    pub updated_at: String,
+    pub topics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String, // "file" | "dir"
+    pub size: u64,
+    pub sha: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudFileContent {
+    pub name: String,
+    pub path: String,
+    pub sha: String,
+    pub size: u64,
+    pub content: String,
+    pub encoding: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssueItem {
+    pub id: u64,
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub body: String,
+    pub user_login: String,
+    pub user_avatar: String,
+    pub labels: Vec<LabelInfo>,
+    pub comments_count: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub html_url: String,
+    pub repo_full_name: String,
+    pub is_pr: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelInfo {
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentItem {
+    pub id: u64,
+    pub user_login: String,
+    pub user_avatar: String,
+    pub body: String,
+    pub created_at: String,
+    pub path: Option<String>,
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrDetail {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub draft: bool,
+    pub merged: bool,
+    pub mergeable: Option<bool>,
+    pub body: String,
+    pub user_login: String,
+    pub user_avatar: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrFileDiff {
+    pub filename: String,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffStatsReport {
+    pub ok: bool,
+    pub engine: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub hunks: u64,
+    pub files_touched: u64,
+    pub touches_auth_or_secrets: bool,
+    pub touches_deps_or_config: bool,
+    pub risk_level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepItem {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub number: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowJobItem {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub html_url: String,
+    pub steps: Vec<WorkflowStepItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunItem {
+    pub id: u64,
+    pub name: String,
+    pub head_branch: String,
+    pub head_sha: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub event: String,
+    pub created_at: String,
+    pub html_url: String,
+    pub actor_login: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub id: String,
+    pub unread: bool,
+    pub reason: String,
+    pub updated_at: String,
+    pub subject_title: String,
+    pub subject_type: String,
+    pub subject_number: Option<u64>,
+    pub repo_full_name: String,
+    pub bucket: String, // "human" | "bot"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseItem {
+    pub id: u64,
+    pub tag_name: String,
+    pub name: String,
+    pub body: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub published_at: String,
+    pub html_url: String,
+    pub assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub size: u64,
+    pub download_count: u64,
+    pub browser_download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GistItem {
+    pub id: String,
+    pub description: String,
+    pub public: bool,
+    pub files: Vec<String>,
+    pub updated_at: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitItHit {
+    #[serde(rename = "fullName")]
+    pub full_name: String,
+    pub url: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "addedAt", default)]
+    pub added_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub collection: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitItDocument {
+    #[serde(default = "default_hits_version")]
+    pub version: u64,
+    #[serde(default)]
+    pub hits: Vec<GitItHit>,
+}
+
+fn default_hits_version() -> u64 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalFileChange {
+    pub path: String,
+    pub status: String, // "Modified" | "Added" | "Deleted" | "Untracked" | "Renamed"
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalRepoStatus {
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    pub detached: bool,
+    pub remote_full_name: Option<String>,
+    pub ahead: u64,
+    pub behind: u64,
+    pub changed_files: Vec<LocalFileChange>,
+    pub last_commit_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchCandidate {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub score: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub ok: bool,
+    pub engine: String,
+    pub total_scanned: u64,
+    pub matches: Vec<SearchHit>,
+    #[serde(default)]
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProviderStatus {
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    pub detail: String,
+    pub kind: String, // "subscription_cli" | "github_models" | "local" | "api_key"
+}

@@ -1,0 +1,357 @@
+export type GlobalRoom =
+  | 'home'
+  | 'inbox'
+  | 'repos'
+  | 'local'
+  | 'git-it'
+  | 'prs'
+  | 'issues'
+  | 'gists'
+  | 'explore'
+  | 'settings';
+
+export type RepoSection =
+  | 'code'
+  | 'local-changes'
+  | 'issues'
+  | 'prs'
+  | 'checks'
+  | 'kanban'
+  | 'releases'
+  | 'controls';
+
+export interface WorkspaceTab {
+  id: string;
+  title: string;
+  kind: 'room' | 'repo';
+  room?: GlobalRoom;
+  repoFullName?: string;
+  repoSection?: RepoSection;
+  selectedPrNumber?: number;
+  selectedIssueNumber?: number;
+  pinned?: boolean;
+}
+
+export type BriefingWidgetId = 'local' | 'attention' | 'hits' | 'trending';
+
+export interface BriefingWidgetConfig {
+  id: BriefingWidgetId;
+  title: string;
+  visible: boolean;
+  wide?: boolean;
+}
+
+export interface AccountPublic {
+  login: string;
+  name: string;
+  avatar_url: string;
+  html_url: string;
+  auth_source: string;
+  active: boolean;
+}
+
+export interface LocalAuthDetection {
+  gh_cli_available: boolean;
+  gh_cli_login: string | null;
+  git_it_available: boolean;
+  git_it_owner: string | null;
+  git_it_repo: string | null;
+}
+
+export interface DeviceFlowStart {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export interface RateLimitInfo {
+  limit: number;
+  remaining: number;
+  reset_epoch: number;
+}
+
+export interface EngineTelemetry {
+  blood_available: boolean;
+  blood_version: string;
+  last_search_ms: number;
+  last_scan_ms: number;
+  offline_cache_entries: number;
+  offline_last_synced: string | null;
+  rate_limit: RateLimitInfo;
+  active_ai_provider: string;
+}
+
+export interface AppSettings {
+  workspace_roots: string[];
+  git_it_owner: string;
+  git_it_repo: string;
+  oauth_client_id: string;
+  preferred_ai_provider: string;
+  ai_api_key: string;
+  theme: 'dark' | 'light' | 'system';
+}
+
+export interface RepoSummary {
+  id: number;
+  full_name: string;
+  name: string;
+  owner: string;
+  owner_avatar: string;
+  description: string;
+  private: boolean;
+  fork: boolean;
+  html_url: string;
+  language: string;
+  stargazers_count: number;
+  forks_count: number;
+  open_issues_count: number;
+  default_branch: string;
+  updated_at: string;
+  topics: string[];
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'dir' | string;
+  size: number;
+  sha: string;
+  html_url: string;
+}
+
+export interface CloudFileContent {
+  name: string;
+  path: string;
+  sha: string;
+  size: number;
+  content: string;
+  encoding: string;
+  html_url: string;
+}
+
+export interface LabelInfo {
+  name: string;
+  color: string;
+}
+
+export interface IssueItem {
+  id: number;
+  number: number;
+  title: string;
+  state: string;
+  body: string;
+  user_login: string;
+  user_avatar: string;
+  labels: LabelInfo[];
+  comments_count: number;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+  repo_full_name: string;
+  is_pr: boolean;
+}
+
+export interface CommentItem {
+  id: number;
+  user_login: string;
+  user_avatar: string;
+  body: string;
+  created_at: string;
+  path?: string | null;
+  line?: number | null;
+}
+
+export interface PrDetail {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  body: string;
+  user_login: string;
+  user_avatar: string;
+  head_ref: string;
+  base_ref: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+}
+
+export interface PrFileDiff {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface DiffStatsReport {
+  ok: boolean;
+  engine: string;
+  additions: number;
+  deletions: number;
+  hunks: number;
+  files_touched: number;
+  touches_auth_or_secrets: boolean;
+  touches_deps_or_config: boolean;
+  risk_level: 'low' | 'medium' | 'high' | string;
+}
+
+export interface PrBundle {
+  detail: PrDetail;
+  files: PrFileDiff[];
+  review_comments: CommentItem[];
+  issue_comments: CommentItem[];
+  diff_stats: DiffStatsReport;
+}
+
+export interface WorkflowStepItem {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface WorkflowJobItem {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+  steps: WorkflowStepItem[];
+}
+
+export interface WorkflowRunItem {
+  id: number;
+  name: string;
+  head_branch: string;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  created_at: string;
+  html_url: string;
+  actor_login: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  unread: boolean;
+  reason: string;
+  updated_at: string;
+  subject_title: string;
+  subject_type: string;
+  subject_number: number | null;
+  repo_full_name: string;
+  bucket: 'human' | 'bot' | string;
+}
+
+export interface ReleaseAsset {
+  name: string;
+  size: number;
+  download_count: number;
+  browser_download_url: string;
+}
+
+export interface ReleaseItem {
+  id: number;
+  tag_name: string;
+  name: string;
+  body: string;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string;
+  html_url: string;
+  assets: ReleaseAsset[];
+}
+
+export interface GistItem {
+  id: string;
+  description: string;
+  public: boolean;
+  files: string[];
+  updated_at: string;
+  html_url: string;
+}
+
+export interface GitItHit {
+  fullName: string;
+  url: string;
+  description: string;
+  addedAt: string;
+  tags?: string[];
+  collection?: string;
+  note?: string;
+  unread?: boolean;
+  pinned?: boolean;
+}
+
+export interface GitItDocument {
+  version: number;
+  hits: GitItHit[];
+}
+
+export interface LocalFileChange {
+  path: string;
+  status: string;
+  staged: boolean;
+}
+
+export interface LocalRepoStatus {
+  name: string;
+  path: string;
+  branch: string;
+  detached: boolean;
+  remote_full_name: string | null;
+  ahead: number;
+  behind: number;
+  changed_files: LocalFileChange[];
+  last_commit_summary: string;
+}
+
+export interface SearchCandidate {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle: string;
+  tags: string[];
+}
+
+export interface SearchHit {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle: string;
+  score: number;
+}
+
+export interface SearchResponse {
+  ok: boolean;
+  engine: string;
+  total_scanned: number;
+  matches: SearchHit[];
+  elapsed_ms: number;
+}
+
+export interface AiProviderStatus {
+  id: string;
+  label: string;
+  available: boolean;
+  detail: string;
+  kind: string;
+}
+
+export interface BootstrapState {
+  accounts: AccountPublic[];
+  active_login: string | null;
+  settings: AppSettings;
+  local_auth: LocalAuthDetection;
+  ai_providers: AiProviderStatus[];
+  blood_available: boolean;
+}
