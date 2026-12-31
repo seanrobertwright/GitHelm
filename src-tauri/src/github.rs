@@ -4,7 +4,8 @@ use crate::models::{
     FileEntry, GistItem, IssueItem, LabelInfo, LanguageShare, MilestoneInfo, NotificationItem,
     PrDetail, PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem,
     RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserEventItem, UserProfile,
-    UserProfileBundle, WikiPage, WorkflowJobItem, WorkflowRunItem, WorkflowStepItem,
+    UserProfileBundle, WikiPage, WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem,
+    WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Method, Response};
@@ -945,6 +946,56 @@ impl GitHubApi {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn get_workflow_job_logs(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: u64,
+        token: Option<&str>,
+    ) -> Result<WorkflowJobLogResponse, String> {
+        let url = format!(
+            "https://api.github.com/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
+        );
+        let mut req = self
+            .client
+            .request(Method::GET, &url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+            req = req.bearer_auth(tok);
+        }
+        let res = req.send().await.map_err(|e| format!("Network error: {e}"))?;
+        self.record_headers(&res);
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            if status.as_u16() == 404 {
+                return Err(
+                    "Job logs are not available yet (the job may still be queued or logs expired)."
+                        .to_string(),
+                );
+            }
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(
+                    "Sign in with a GitHub account that has Actions read access to view job logs."
+                        .to_string(),
+                );
+            }
+            return Err(format!("GitHub Logs API {status}: {text}"));
+        }
+
+        let (raw_log, total_lines, truncated) = truncate_log_preserving_tail(&text, 512 * 1024);
+        let (first_error_line, error_excerpt) = extract_failing_log_excerpt(&raw_log, 120);
+        Ok(WorkflowJobLogResponse {
+            job_id,
+            raw_log,
+            total_lines,
+            truncated,
+            first_error_line,
+            error_excerpt,
+        })
     }
 
     pub async fn list_notifications(&self, token: &str) -> Result<Vec<NotificationItem>, String> {
@@ -2214,6 +2265,83 @@ fn parse_notification(v: &Value) -> NotificationItem {
         repo_full_name: str_field(&v["repository"], "full_name"),
         bucket,
     }
+}
+
+pub fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                while let Some(&nc) = chars.peek() {
+                    chars.next();
+                    if nc.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn truncate_log_preserving_tail(raw_log: &str, max_bytes: usize) -> (String, usize, bool) {
+    let total_lines = raw_log.lines().count();
+    if raw_log.len() <= max_bytes {
+        return (raw_log.to_string(), total_lines, false);
+    }
+    let start_approx = raw_log.len().saturating_sub(max_bytes);
+    let mut start = start_approx;
+    while start < raw_log.len() && !raw_log.is_char_boundary(start) {
+        start += 1;
+    }
+    let sliced = &raw_log[start..];
+    let tail = match sliced.find('\n') {
+        Some(nl) => &sliced[nl + 1..],
+        None => sliced,
+    };
+    let mut out = String::with_capacity(tail.len() + 64);
+    out.push_str("[... earlier log lines truncated to preserve failing tail ...]\n");
+    out.push_str(tail);
+    (out, total_lines, true)
+}
+
+fn is_ci_error_line(plain_line: &str) -> bool {
+    let lower = plain_line.to_ascii_lowercase();
+    plain_line.contains("##[error]")
+        || lower.contains("error[")
+        || lower.contains("error:")
+        || lower.contains("process completed with exit code")
+        || lower.contains("assertionerror")
+        || lower.contains("panicked at")
+        || lower.contains("fatal:")
+        || plain_line.contains("FAIL ")
+        || plain_line.contains("FAILED")
+}
+
+pub fn extract_failing_log_excerpt(raw_log: &str, max_lines: usize) -> (Option<usize>, String) {
+    let lines: Vec<&str> = raw_log.lines().collect();
+    if lines.is_empty() {
+        return (None, String::new());
+    }
+    let stripped: Vec<String> = lines.iter().map(|l| strip_ansi_codes(l)).collect();
+    let first_err_idx = stripped.iter().position(|l| is_ci_error_line(l));
+    let max_lines = max_lines.max(1);
+
+    let (start, end) = if let Some(idx) = first_err_idx {
+        let s = idx.saturating_sub(10);
+        let e = (s + max_lines).min(stripped.len());
+        (s, e)
+    } else {
+        let s = stripped.len().saturating_sub(max_lines);
+        (s, stripped.len())
+    };
+
+    let excerpt = stripped[start..end].join("\n");
+    (first_err_idx.map(|i| i + 1), excerpt)
 }
 
 fn urlencoding_simple(input: &str) -> String {

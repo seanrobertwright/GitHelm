@@ -6,6 +6,13 @@ import { inferLanguageFromFilename } from './components/common/CodeView';
 import { highlightCodeHtml } from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
+import {
+  findFirstErrorLineIndex,
+  isErrorLogLine,
+  parseActionsUrlIds,
+  parseAnsiSegments,
+  stripAnsi,
+} from './lib/ansiLog';
 import { api, isTauriRuntime } from './lib/api';
 
 describe('parseSideBySidePatch', () => {
@@ -192,5 +199,40 @@ describe('LocalWorkshopView power-tool helpers', () => {
     expect(countConflictMarkers(conflicted)).toBe(2);
     expect(countConflictMarkers('const clean = true;')).toBe(0);
     expect(countConflictMarkers('')).toBe(0);
+  });
+});
+
+describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
+  it('parses ANSI SGR color/bold codes into styled segments and strips escape sequences', () => {
+    const line = '\x1b[1;31mERROR:\x1b[0m build failed in \x1b[36msrc/main.rs\x1b[0m';
+    expect(stripAnsi(line)).toBe('ERROR: build failed in src/main.rs');
+
+    const segs = parseAnsiSegments(line);
+    expect(segs[0]).toMatchObject({ text: 'ERROR:', className: 'text-red-400 font-semibold' });
+    expect(segs[1]).toMatchObject({ text: ' build failed in ', className: '' });
+    expect(segs[2]).toMatchObject({ text: 'src/main.rs', className: 'text-cyan-300' });
+  });
+
+  it('detects CI error lines and locates the first failing line index', () => {
+    const lines = [
+      '2026-12-31T15:00:00Z Running cargo test',
+      '\x1b[32mtest ok\x1b[0m',
+      '\x1b[31m##[error]Process completed with exit code 101.\x1b[0m',
+      'cleanup complete',
+    ];
+    expect(isErrorLogLine(lines[0])).toBe(false);
+    expect(isErrorLogLine(lines[2])).toBe(true);
+    expect(findFirstErrorLineIndex(lines)).toBe(2);
+    expect(findFirstErrorLineIndex(['all green', 'done'])).toBeNull();
+  });
+
+  it('extracts GitHub Actions runId and jobId from check run URLs', () => {
+    expect(
+      parseActionsUrlIds('https://github.com/seanrobertwright/GitHelm/actions/runs/53028783640/job/164199765392'),
+    ).toEqual({ runId: 53028783640, jobId: 164199765392 });
+    expect(parseActionsUrlIds('https://example.com/other')).toEqual({
+      runId: undefined,
+      jobId: undefined,
+    });
   });
 });

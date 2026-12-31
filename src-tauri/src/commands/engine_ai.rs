@@ -85,6 +85,51 @@ pub async fn ask_githelm_ai(
 }
 
 #[tauri::command]
+pub async fn diagnose_ci_failure(
+    owner: String,
+    repo: String,
+    workflow_name: String,
+    branch: String,
+    job_name: String,
+    failed_steps: Vec<String>,
+    log_excerpt: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let (preferred, custom_key) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        (s.preferred_ai_provider.clone(), s.ai_api_key.clone())
+    };
+    let tok = state.active_token();
+    let clipped_log: String = log_excerpt.chars().take(6000).collect();
+    let steps_block = if failed_steps.is_empty() {
+        "None reported".to_string()
+    } else {
+        failed_steps.join("\n")
+    };
+    let prompt = format!(
+        "Diagnose this failed GitHub Actions CI job in {owner}/{repo}.\n\
+Workflow: {workflow_name}\n\
+Branch: {branch}\n\
+Job: {job_name}\n\
+Failed steps:\n{steps_block}\n\n\
+Return:\n\
+1. **Root Cause** (1-2 sentences citing the exact failing error/file/command from the log)\n\
+2. **Exact Fix** (concrete code/config/command change)\n\
+3. **Verify Locally** (single command to confirm the fix)\n\n\
+Failing log excerpt:\n```\n{clipped_log}\n```"
+    );
+    let (answer, provider_label) =
+        ai::run_plain_english_ai(&preferred, &prompt, tok.as_deref(), &custom_key).await?;
+    if let Ok(mut lbl) = state.active_ai_label.lock() {
+        *lbl = provider_label.clone();
+    }
+    Ok(serde_json::json!({
+        "answer": answer,
+        "provider": provider_label,
+    }))
+}
+
+#[tauri::command]
 pub async fn send_desktop_toast(
     title: String,
     body: String,

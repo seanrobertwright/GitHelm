@@ -1,6 +1,6 @@
 use crate::models::{
     CommentItem, DiscussionComment, DiscussionItem, DiscussionsBundle, IssueItem, LabelInfo,
-    MilestoneInfo, NotificationItem, WorkflowJobItem, WorkflowRunItem,
+    MilestoneInfo, NotificationItem, WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem,
 };
 use crate::{blood_engine, AppState};
 use tauri::State;
@@ -509,6 +509,20 @@ pub async fn rerun_actions_workflow(
         .active_token()
         .ok_or_else(|| "Sign in to re-run automated checks.".to_string())?;
     state.github.rerun_workflow(&owner, &repo, run_id, &tok).await
+}
+
+#[tauri::command]
+pub async fn get_actions_job_logs(
+    owner: String,
+    repo: String,
+    job_id: u64,
+    state: State<'_, AppState>,
+) -> Result<WorkflowJobLogResponse, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .get_workflow_job_logs(&owner, &repo, job_id, tok.as_deref())
+        .await
 }
 
 #[tauri::command]

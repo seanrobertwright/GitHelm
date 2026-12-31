@@ -395,6 +395,37 @@ export default function App() {
     setActiveTabId(id);
   };
 
+  const openRepoChecksSplit = (fullName: string, runId?: number, jobId?: number) => {
+    const clean = fullName.trim();
+    if (!clean.includes('/')) return;
+    const id = `repo-checks:${clean.toLowerCase()}`;
+    setTabs((prev) =>
+      prev.some((t) => t.id === id)
+        ? prev.map((t) =>
+            t.id === id
+              ? { ...t, repoSection: 'checks', initialRunId: runId, initialJobId: jobId }
+              : t,
+          )
+        : [
+            ...prev,
+            {
+              id,
+              title: `${clean.split('/')[1]} · CI Logs`,
+              kind: 'repo',
+              repoFullName: clean,
+              repoSection: 'checks',
+              initialRunId: runId,
+              initialJobId: jobId,
+            },
+          ],
+    );
+    if (activeTabId === id) {
+      setActiveTabId(id);
+    } else {
+      setSplitTabId(id);
+    }
+  };
+
   const openProfileTab = (username: string) => {
     const clean = username.trim().replace(/^@/, '');
     if (!clean) return;
@@ -467,12 +498,17 @@ export default function App() {
           fullName={tab.repoFullName}
           section={tab.repoSection ?? 'code'}
           initialFilePath={tab.initialFilePath}
+          initialRunId={tab.initialRunId}
+          initialJobId={tab.initialJobId}
           signedIn={Boolean(activeAccount)}
           activeLogin={activeAccount?.login ?? null}
           localRepos={localRepos}
           onRefreshLocalRepos={refreshLocalRepos}
           onOpenRepo={(fn) => openRepoTab(fn)}
           onOpenProfile={openProfileTab}
+          onInspectCheck={(runId, jobId) =>
+            openRepoChecksSplit(tab.repoFullName!, runId, jobId)
+          }
           onRepoDeleted={(deleted) => {
             setMyRepos((prev) => prev.filter((r) => r.full_name !== deleted));
             setTabs((prev) => prev.filter((t) => t.repoFullName !== deleted));

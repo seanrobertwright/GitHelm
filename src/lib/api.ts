@@ -39,6 +39,7 @@ import type {
   UserProfileBundle,
   WikiPage,
   WorkflowJobItem,
+  WorkflowJobLogResponse,
   WorkflowRunItem,
 } from '../types';
 
@@ -257,6 +258,8 @@ export const api = {
     call<WorkflowRunItem[]>('list_actions_runs', { owner, repo }),
   getActionsJobs: (owner: string, repo: string, runId: number) =>
     call<WorkflowJobItem[]>('get_actions_jobs', { owner, repo, runId }),
+  getActionsJobLogs: (owner: string, repo: string, jobId: number) =>
+    call<WorkflowJobLogResponse>('get_actions_job_logs', { owner, repo, jobId }),
   rerunWorkflow: (owner: string, repo: string, runId: number) =>
     call<void>('rerun_actions_workflow', { owner, repo, runId }),
 
@@ -374,6 +377,24 @@ export const api = {
   listAiProviders: () => call<AiProviderStatus[]>('list_ai_providers'),
   askAi: (prompt: string) =>
     call<{ answer: string; provider: string }>('ask_githelm_ai', { prompt }),
+  diagnoseCiFailure: (payload: {
+    owner: string;
+    repo: string;
+    workflowName: string;
+    branch: string;
+    jobName: string;
+    failedSteps: string[];
+    logExcerpt: string;
+  }) =>
+    call<{ answer: string; provider: string }>('diagnose_ci_failure', {
+      owner: payload.owner,
+      repo: payload.repo,
+      workflowName: payload.workflowName,
+      branch: payload.branch,
+      jobName: payload.jobName,
+      failedSteps: payload.failedSteps,
+      logExcerpt: payload.logExcerpt,
+    }),
   checkForUpdates: () => call<UpdateCheckResult>('check_for_updates'),
   installAppUpdate: () => call<InstallUpdateResult>('install_app_update'),
 

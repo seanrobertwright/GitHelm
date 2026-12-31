@@ -1,30 +1,75 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, ExternalLink, Loader2, RotateCw, Sparkles, XCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  ExternalLink,
+  Loader2,
+  RotateCw,
+  Search,
+  Sparkles,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
-import type { WorkflowJobItem, WorkflowRunItem } from '../../types';
+import {
+  findFirstErrorLineIndex,
+  isErrorLogLine,
+  parseAnsiSegments,
+  stripAnsi,
+} from '../../lib/ansiLog';
+import type { WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem } from '../../types';
 import { MarkdownView } from '../common/MarkdownView';
 
 interface ActionsPizzaTrackerProps {
   owner: string;
   repo: string;
   signedIn: boolean;
+  initialRunId?: number;
+  initialJobId?: number;
 }
 
-export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrackerProps) {
+export function ActionsPizzaTracker({
+  owner,
+  repo,
+  signedIn,
+  initialRunId,
+  initialJobId,
+}: ActionsPizzaTrackerProps) {
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
   const [selectedRun, setSelectedRun] = useState<WorkflowRunItem | null>(null);
   const [jobs, setJobs] = useState<WorkflowJobItem[]>([]);
-  const [aiDiagnosis, setAiDiagnosis] = useState<string | null>(null);
+  const [aiDiagnosis, setAiDiagnosis] = useState<{ answer: string; provider: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadRuns = () => {
+  // Per-job log viewer state
+  const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
+  const [jobLogs, setJobLogs] = useState<Record<number, WorkflowJobLogResponse>>({});
+  const [logLoadingId, setLogLoadingId] = useState<number | null>(null);
+  const [logErrors, setLogErrors] = useState<Record<number, string>>({});
+  const [logSearch, setLogSearch] = useState('');
+  const [copiedJobId, setCopiedJobId] = useState<number | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const loadRuns = (preferredRunId?: number) => {
     api
       .listActionsRuns(owner, repo)
       .then((list) => {
         setRuns(list);
-        if (list.length > 0 && !selectedRun) {
-          setSelectedRun(list[0]);
+        if (list.length === 0) return;
+        const targetId = preferredRunId ?? initialRunId;
+        if (targetId) {
+          const matched = list.find((r) => r.id === targetId);
+          if (matched) {
+            setSelectedRun(matched);
+            return;
+          }
         }
+        setSelectedRun((prev) => prev ?? list[0]);
       })
       .catch(() => setRuns([]));
   };
@@ -32,37 +77,133 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
   useEffect(() => {
     setSelectedRun(null);
     setJobs([]);
-    loadRuns();
-  }, [owner, repo]);
+    setExpandedJobId(null);
+    setJobLogs({});
+    setLogErrors({});
+    setAiDiagnosis(null);
+    loadRuns(initialRunId);
+  }, [owner, repo, initialRunId]);
+
+  const fetchJobLog = async (jobId: number): Promise<WorkflowJobLogResponse | null> => {
+    if (jobLogs[jobId]) return jobLogs[jobId];
+    setLogLoadingId(jobId);
+    setLogErrors((prev) => {
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
+    try {
+      const res = await api.getActionsJobLogs(owner, repo, jobId);
+      setJobLogs((prev) => ({ ...prev, [jobId]: res }));
+      return res;
+    } catch (e) {
+      setLogErrors((prev) => ({ ...prev, [jobId]: String(e) }));
+      return null;
+    } finally {
+      setLogLoadingId((prev) => (prev === jobId ? null : prev));
+    }
+  };
 
   useEffect(() => {
     if (!selectedRun) return;
     setAiDiagnosis(null);
+    setLogSearch('');
     api
       .getActionsJobs(owner, repo, selectedRun.id)
-      .then(setJobs)
+      .then((loadedJobs) => {
+        setJobs(loadedJobs);
+        if (initialJobId && loadedJobs.some((j) => j.id === initialJobId)) {
+          setExpandedJobId(initialJobId);
+          void fetchJobLog(initialJobId);
+        } else {
+          setExpandedJobId(null);
+        }
+      })
       .catch(() => setJobs([]));
-  }, [owner, repo, selectedRun?.id]);
+  }, [owner, repo, selectedRun?.id, initialJobId]);
 
-  const explainFailure = async () => {
+  const toggleJobLogs = (jobId: number) => {
+    if (expandedJobId === jobId) {
+      setExpandedJobId(null);
+      return;
+    }
+    setExpandedJobId(jobId);
+    setLogSearch('');
+    void fetchJobLog(jobId);
+  };
+
+  const diagnoseJobWithAi = async (targetJob?: WorkflowJobItem) => {
     if (!selectedRun) return;
     setBusy(true);
     try {
-      const brokenSteps = jobs
-        .flatMap((j) =>
-          j.steps
-            .filter((s) => s.conclusion === 'failure')
-            .map((s) => `Job "${j.name}" -> Failed at Step #${s.number}: "${s.name}"`),
-        )
-        .join('\n');
-      const res = await api.askAi(
-        `Explain in plain, non-expert English why this automated GitHub check failed in ${owner}/${repo} (workflow "${selectedRun.name}" on branch "${selectedRun.head_branch}") and suggest the simplest fix:\n${brokenSteps || 'Run conclusion: ' + selectedRun.conclusion}`,
+      const job =
+        targetJob ??
+        jobs.find((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out') ??
+        jobs[0];
+
+      const failedSteps = (job ? [job] : jobs).flatMap((j) =>
+        j.steps
+          .filter((s) => s.conclusion === 'failure')
+          .map((s) => `Job "${j.name}" -> Failed at Step #${s.number}: "${s.name}"`),
       );
-      setAiDiagnosis(res.answer);
+
+      let logExcerpt = '';
+      if (job) {
+        const logData = jobLogs[job.id] ?? (await fetchJobLog(job.id));
+        if (logData) {
+          logExcerpt = logData.error_excerpt || logData.raw_log.slice(-4000);
+        }
+      }
+
+      const res = await api.diagnoseCiFailure({
+        owner,
+        repo,
+        workflowName: selectedRun.name,
+        branch: selectedRun.head_branch,
+        jobName: job?.name ?? selectedRun.name,
+        failedSteps,
+        logExcerpt:
+          logExcerpt ||
+          `No raw log returned. Run conclusion: ${selectedRun.conclusion ?? selectedRun.status}`,
+      });
+      setAiDiagnosis(res);
     } catch (e) {
-      setAiDiagnosis(String(e));
+      setAiDiagnosis({ answer: String(e), provider: 'Error' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const activeLog = expandedJobId ? jobLogs[expandedJobId] : undefined;
+  const activeLogLines = useMemo(
+    () => (activeLog ? activeLog.raw_log.split('\n') : []),
+    [activeLog?.raw_log],
+  );
+  const firstErrorIdx = useMemo(() => {
+    if (!activeLog) return null;
+    if (activeLog.first_error_line && activeLog.first_error_line > 0) {
+      return activeLog.first_error_line - 1;
+    }
+    return findFirstErrorLineIndex(activeLogLines);
+  }, [activeLog, activeLogLines]);
+
+  const jumpToFirstError = () => {
+    if (firstErrorIdx === null || !logContainerRef.current) return;
+    const row = logContainerRef.current.querySelector<HTMLElement>(
+      `[data-log-line="${firstErrorIdx + 1}"]`,
+    );
+    row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const copyJobLog = async (jobId: number) => {
+    const data = jobLogs[jobId];
+    if (!data) return;
+    try {
+      await navigator.clipboard.writeText(stripAnsi(data.raw_log));
+      setCopiedJobId(jobId);
+      setTimeout(() => setCopiedJobId((prev) => (prev === jobId ? null : prev)), 1500);
+    } catch {
+      // clipboard unavailable
     }
   };
 
@@ -71,7 +212,7 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
       <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
         <h2 className="text-base font-bold text-[var(--gh-text)]">Automated Checks Tracker</h2>
         <p className="text-xs text-[var(--gh-muted)]">
-          Watch background test robots progress stage by stage — green means safe to ship, red highlights the exact step that tripped.
+          Watch background test robots progress stage by stage, inspect live ANSI job logs inline, and diagnose red checks with AI.
         </p>
       </div>
 
@@ -82,7 +223,7 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left Runs List */}
-          <div className="space-y-2 lg:col-span-5">
+          <div className="space-y-2 lg:col-span-4">
             {runs.map((run) => {
               const passed = run.conclusion === 'success';
               const failed = run.conclusion === 'failure';
@@ -123,8 +264,8 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
             })}
           </div>
 
-          {/* Right Domino's-Style Step Tracker */}
-          <div className="space-y-3 lg:col-span-7">
+          {/* Right Domino's-Style Step Tracker + Native ANSI Log Drawer */}
+          <div className="space-y-3 lg:col-span-8">
             {selectedRun && (
               <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--gh-border)] pb-3">
@@ -140,11 +281,15 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={explainFailure}
-                        className="flex items-center gap-1 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2.5 py-1.5 font-semibold text-[var(--gh-accent)]"
+                        onClick={() => diagnoseJobWithAi()}
+                        className="flex items-center gap-1 rounded-md border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2.5 py-1.5 font-semibold text-[var(--gh-accent)] disabled:opacity-50"
                       >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>Explain Failure</span>
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        <span>Diagnose Failure with AI</span>
                       </button>
                     )}
                     {signedIn && (
@@ -152,7 +297,7 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
                         type="button"
                         onClick={async () => {
                           await api.rerunWorkflow(owner, repo, selectedRun.id);
-                          loadRuns();
+                          loadRuns(selectedRun.id);
                         }}
                         className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-2.5 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
                       >
@@ -164,7 +309,7 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
                       type="button"
                       onClick={() => openExternalUrl(selectedRun.html_url)}
                       className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] p-1.5 text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
-                      title="View full raw logs on github.com"
+                      title="Open run on github.com"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </button>
@@ -203,39 +348,204 @@ export function ActionsPizzaTracker({ owner, repo, signedIn }: ActionsPizzaTrack
 
                 {aiDiagnosis && (
                   <div className="mt-3 rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] p-3.5 text-xs">
-                    <MarkdownView content={aiDiagnosis} />
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[var(--gh-accent)]">
+                      <span className="flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        AI CI Root-Cause Diagnosis ({aiDiagnosis.provider})
+                      </span>
+                    </div>
+                    <MarkdownView content={aiDiagnosis.answer} />
                   </div>
                 )}
 
-                {/* Individual Jobs & Steps */}
+                {/* Individual Jobs, Steps & Collapsible ANSI Log Drawer */}
                 <div className="mt-4 space-y-3">
-                  {jobs.map((job) => (
-                    <div
-                      key={job.id}
-                      className="rounded-lg border border-[var(--gh-border)] bg-[var(--gh-panel)] p-3 text-xs"
-                    >
-                      <div className="font-semibold text-[var(--gh-text)]">{job.name}</div>
-                      <div className="mt-2 space-y-1">
-                        {job.steps.map((step) => (
-                          <div key={step.number} className="flex items-center justify-between text-[11px]">
-                            <span className="flex items-center gap-2 text-[var(--gh-muted)]">
-                              {step.conclusion === 'success' ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : step.conclusion === 'failure' ? (
-                                <XCircle className="h-3.5 w-3.5 text-red-400" />
-                              ) : (
-                                <Clock className="h-3.5 w-3.5 text-amber-400" />
-                              )}
-                              <span>{step.name}</span>
-                            </span>
-                            <span className="text-[10px] uppercase text-[var(--gh-subtle)]">
-                              {step.conclusion || step.status}
-                            </span>
+                  {jobs.map((job) => {
+                    const isExpanded = expandedJobId === job.id;
+                    const jobFailed = job.conclusion === 'failure' || job.conclusion === 'timed_out';
+                    const isLoadingLog = logLoadingId === job.id;
+                    const logErr = logErrors[job.id];
+                    const logData = jobLogs[job.id];
+
+                    const filteredLines =
+                      isExpanded && logData
+                        ? activeLogLines
+                            .map((raw, idx) => ({ raw, lineNum: idx + 1 }))
+                            .filter(({ raw }) =>
+                              logSearch.trim()
+                                ? stripAnsi(raw).toLowerCase().includes(logSearch.trim().toLowerCase())
+                                : true,
+                            )
+                        : [];
+
+                    return (
+                      <div
+                        key={job.id}
+                        className={`rounded-lg border bg-[var(--gh-panel)] p-3 text-xs ${
+                          jobFailed ? 'border-red-500/40' : 'border-[var(--gh-border)]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 font-semibold text-[var(--gh-text)]">
+                            {job.conclusion === 'success' ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            ) : jobFailed ? (
+                              <XCircle className="h-4 w-4 text-red-400" />
+                            ) : (
+                              <Clock className="h-4 w-4 text-amber-400" />
+                            )}
+                            <span>{job.name}</span>
                           </div>
-                        ))}
+
+                          <div className="flex items-center gap-1.5">
+                            {jobFailed && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => diagnoseJobWithAi(job)}
+                                className="inline-flex items-center gap-1 rounded border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2 py-1 text-[11px] font-semibold text-[var(--gh-accent)] hover:brightness-110 disabled:opacity-50"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                <span>Diagnose</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleJobLogs(job.id)}
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${
+                                isExpanded
+                                  ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                                  : 'border-[var(--gh-border)] bg-[var(--gh-surface)] text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]'
+                              }`}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3 w-3" />
+                              ) : (
+                                <ChevronRight className="h-3 w-3" />
+                              )}
+                              <Terminal className="h-3 w-3" />
+                              <span>{isExpanded ? 'Hide Logs' : 'View Logs'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 space-y-1">
+                          {job.steps.map((step) => (
+                            <div key={step.number} className="flex items-center justify-between text-[11px]">
+                              <span className="flex items-center gap-2 text-[var(--gh-muted)]">
+                                {step.conclusion === 'success' ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                ) : step.conclusion === 'failure' ? (
+                                  <XCircle className="h-3.5 w-3.5 text-red-400" />
+                                ) : (
+                                  <Clock className="h-3.5 w-3.5 text-amber-400" />
+                                )}
+                                <span className={step.conclusion === 'failure' ? 'font-semibold text-red-300' : ''}>
+                                  {step.name}
+                                </span>
+                              </span>
+                              <span className="text-[10px] uppercase text-[var(--gh-subtle)]">
+                                {step.conclusion || step.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {isExpanded && (
+                          <div className="mt-3 overflow-hidden rounded-lg border border-[var(--gh-border)] bg-[#07080B]">
+                            {/* Log Toolbar */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--gh-border)] bg-[var(--gh-surface)] px-2.5 py-1.5 text-[11px]">
+                              <div className="flex items-center gap-2">
+                                <div className="relative">
+                                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--gh-subtle)]" />
+                                  <input
+                                    type="text"
+                                    value={logSearch}
+                                    onChange={(e) => setLogSearch(e.target.value)}
+                                    placeholder="Filter log lines..."
+                                    className="w-44 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] py-0.5 pl-6 pr-2 text-[11px] text-[var(--gh-text)] outline-none focus:border-[var(--gh-accent-border)]"
+                                  />
+                                </div>
+                                {logData && (
+                                  <span className="text-[10px] text-[var(--gh-subtle)]">
+                                    {filteredLines.length} / {logData.total_lines} lines
+                                    {logData.truncated ? ' (tail)' : ''}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {firstErrorIdx !== null && (
+                                  <button
+                                    type="button"
+                                    onClick={jumpToFirstError}
+                                    className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                                  >
+                                    <AlertCircle className="h-3 w-3" />
+                                    <span>Jump to Error (L{firstErrorIdx + 1})</span>
+                                  </button>
+                                )}
+                                {logData && (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyJobLog(job.id)}
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-0.5 text-[10px] text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                                  >
+                                    {copiedJobId === job.id ? (
+                                      <Check className="h-3 w-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                    <span>{copiedJobId === job.id ? 'Copied' : 'Copy'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Log Body */}
+                            {isLoadingLog ? (
+                              <div className="flex items-center gap-2 p-4 text-xs text-[var(--gh-muted)]">
+                                <Loader2 className="h-4 w-4 animate-spin text-[var(--gh-accent)]" />
+                                <span>Streaming job logs from GitHub Actions...</span>
+                              </div>
+                            ) : logErr ? (
+                              <div className="p-4 text-xs text-red-300">{logErr}</div>
+                            ) : logData ? (
+                              <div
+                                ref={logContainerRef}
+                                className="max-h-96 overflow-auto p-2 font-mono text-[11px] leading-5 text-zinc-200"
+                              >
+                                {filteredLines.map(({ raw, lineNum }) => {
+                                  const isErr = isErrorLogLine(raw);
+                                  const segments = parseAnsiSegments(raw);
+                                  return (
+                                    <div
+                                      key={lineNum}
+                                      data-log-line={lineNum}
+                                      className={`flex gap-3 whitespace-pre-wrap break-all px-1.5 ${
+                                        isErr ? 'bg-red-500/15 text-red-200' : 'hover:bg-white/[0.03]'
+                                      }`}
+                                    >
+                                      <span className="w-10 shrink-0 select-none text-right text-[10px] text-zinc-600">
+                                        {lineNum}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        {segments.map((seg, i) => (
+                                          <span key={i} className={seg.className}>
+                                            {seg.text}
+                                          </span>
+                                        ))}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
