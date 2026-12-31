@@ -12,6 +12,7 @@
   <a href="#how-it-compares">Comparison</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#chrome-clipper">Chrome Clipper</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="docs/LAUNCH_CHECKLIST.md">Launch Checklist</a>
 </p>
 
