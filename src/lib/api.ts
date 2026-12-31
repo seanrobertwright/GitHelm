@@ -21,6 +21,7 @@ import type {
   GitItHit,
   InstallUpdateResult,
   IssueItem,
+  LocalCodeSearchResponse,
   LocalCommitItem,
   LocalRepoStatus,
   LocalStashEntry,
@@ -347,6 +348,27 @@ export const api = {
       };
     }
     return call<SearchResponse>('blood_fuzzy_search', { query, limit, items });
+  },
+
+  bloodLocalCodeSearch: async (
+    query: string,
+    opts?: { repoPath?: string; caseSensitive?: boolean; limit?: number },
+  ): Promise<LocalCodeSearchResponse> => {
+    if (!isTauriRuntime()) {
+      return {
+        ok: true,
+        engine: 'browser-fallback',
+        files_scanned: 0,
+        matches: [],
+        elapsed_ms: 0,
+      };
+    }
+    return call<LocalCodeSearchResponse>('blood_local_code_search', {
+      query,
+      repoPath: opts?.repoPath ?? null,
+      caseSensitive: opts?.caseSensitive ?? false,
+      limit: opts?.limit ?? 50,
+    });
   },
 
   listAiProviders: () => call<AiProviderStatus[]>('list_ai_providers'),

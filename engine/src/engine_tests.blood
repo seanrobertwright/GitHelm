@@ -74,3 +74,41 @@ test "workspace scanner discovers local git repos and parses HEAD in MemFs" {
         assert res.repos[1].branch == "feat/githelm-v1"
     }
 }
+
+test "local code grep searches across repos, skips ignored dirs/binaries, and tracks lines in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/GitHelm/.git")?
+        std.sys.write_text("/ws/GitHelm/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.make_dir_all("/ws/GitHelm/src")?
+        std.sys.write_text(
+            "/ws/GitHelm/src/app.ts",
+            "const app = 'GitHelm';\nexport function runBloodEngine() {\n  return true;\n}\n",
+        )?
+        std.sys.Fs.make_dir_all("/ws/GitHelm/node_modules/pkg")?
+        std.sys.write_text("/ws/GitHelm/node_modules/pkg/index.js", "runBloodEngine()\n")?
+        std.sys.write_text("/ws/GitHelm/src/logo.png", "runBloodEngine binary\n")?
+
+        let res = run_code_grep(CodeGrepQuery {
+            query: "runbloodengine",
+            roots: ["/ws"],
+            case_sensitive: false,
+            limit: 20,
+            max_depth: 6,
+        })
+        assert res.ok
+        assert res.files_scanned == 1
+        assert res.matches.len() == 1
+        assert res.matches[0].repo_name == "GitHelm"
+        assert res.matches[0].rel_path == "src/app.ts"
+        assert res.matches[0].line_number == 2
+
+        let cs = run_code_grep(CodeGrepQuery {
+            query: "runbloodengine",
+            roots: ["/ws"],
+            case_sensitive: true,
+            limit: 20,
+            max_depth: 6,
+        })
+        assert cs.matches.len() == 0
+    }
+}

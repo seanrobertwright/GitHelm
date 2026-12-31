@@ -1,4 +1,6 @@
-use crate::models::{AiProviderStatus, SearchCandidate, SearchResponse};
+use crate::models::{
+    AiProviderStatus, LocalCodeSearchResponse, SearchCandidate, SearchResponse,
+};
 use crate::{ai, blood_engine, updater, AppState};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -11,6 +13,37 @@ pub async fn blood_fuzzy_search(
     state: State<'_, AppState>,
 ) -> Result<SearchResponse, String> {
     let (res, ms) = blood_engine::run_fuzzy_search(&query, limit, &items).await;
+    if let Ok(mut g) = state.last_search_ms.lock() {
+        *g = ms;
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn blood_local_code_search(
+    query: String,
+    repo_path: Option<String>,
+    case_sensitive: Option<bool>,
+    limit: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<LocalCodeSearchResponse, String> {
+    let roots = if let Some(rp) = repo_path.filter(|s| !s.trim().is_empty()) {
+        vec![rp]
+    } else {
+        state
+            .settings
+            .lock()
+            .map_err(|e| e.to_string())?
+            .workspace_roots
+            .clone()
+    };
+    let (res, ms) = blood_engine::run_local_code_search(
+        &query,
+        &roots,
+        case_sensitive.unwrap_or(false),
+        limit.unwrap_or(50),
+    )
+    .await;
     if let Ok(mut g) = state.last_search_ms.lock() {
         *g = ms;
     }

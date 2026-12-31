@@ -506,6 +506,22 @@ export interface LocalCommitItem {
   is_merge: boolean;
 }
 
+export interface LocalCodeSearchHit {
+  repo_name: string;
+  repo_path: string;
+  rel_path: string;
+  line_number: number;
+  line_text: string;
+}
+
+export interface LocalCodeSearchResponse {
+  ok: boolean;
+  engine: string;
+  files_scanned: number;
+  matches: LocalCodeSearchHit[];
+  elapsed_ms: number;
+}
+
 export interface SearchCandidate {
   id: string;
   kind: string;

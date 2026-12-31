@@ -1,0 +1,287 @@
+namespace githelm_engine
+
+/// Input payload for `githelm-engine grep` (cross-repo local full-text code search).
+@derive(std.Json, Eq, Show)
+pub struct CodeGrepQuery {
+    pub query: str
+    pub roots: Vec<str>
+    pub case_sensitive: bool = false
+    pub limit: u64 = 50
+    pub max_depth: u64 = 6
+}
+
+/// One matching source line discovered by the Blood native code scanner.
+@derive(std.Json, Eq, Show)
+pub struct CodeGrepHit {
+    pub repo_name: str
+    pub repo_path: str
+    pub rel_path: str
+    pub line_number: u64
+    pub line_text: str
+}
+
+/// Full JSON response from `githelm-engine grep`.
+@derive(std.Json, Eq, Show)
+pub struct CodeGrepResponse {
+    pub ok: bool
+    pub engine: str
+    pub files_scanned: u64
+    pub matches: Vec<CodeGrepHit>
+}
+
+priv fn grep_skip_dir(name: str) -> bool {
+    name.is_empty()
+        || name.byte(0) == '.'
+        || name == "node_modules"
+        || name == "target"
+        || name == "dist"
+        || name == "build"
+        || name == "bin"
+        || name == "obj"
+        || name == "vendor"
+        || name == "__pycache__"
+        || name == "binaries"
+        || name == "gen"
+        || name == "icons"
+}
+
+priv fn grep_skip_file(name: str) -> bool {
+    let lo = std.text.ascii_lower_str(name)
+    lo.ends_with(".png")
+        || lo.ends_with(".jpg")
+        || lo.ends_with(".jpeg")
+        || lo.ends_with(".gif")
+        || lo.ends_with(".ico")
+        || lo.ends_with(".webp")
+        || lo.ends_with(".pdf")
+        || lo.ends_with(".zip")
+        || lo.ends_with(".tar")
+        || lo.ends_with(".gz")
+        || lo.ends_with(".exe")
+        || lo.ends_with(".dll")
+        || lo.ends_with(".so")
+        || lo.ends_with(".dylib")
+        || lo.ends_with(".wasm")
+        || lo.ends_with(".o")
+        || lo.ends_with(".a")
+        || lo.ends_with(".lock")
+        || lo.ends_with(".map")
+        || lo.ends_with(".min.js")
+        || lo.ends_with(".min.css")
+        || lo == "pnpm-lock.yaml"
+        || lo == "package-lock.json"
+}
+
+priv fn grep_basename(p: str) -> str {
+    let norm = p.replace("\\", "/")
+    let end = norm.len()
+    while end > 0 && norm.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == 0 { return p.clone() }
+    let trimmed = norm[0..end].clone()
+    let last_sep: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' {
+            last_sep = .Some(i)
+        }
+    }
+    if last_sep is .Some(idx) {
+        trimmed[(idx + 1)..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+}
+
+priv fn grep_rel_path(base: str, full: str) -> str {
+    let b = base.replace("\\", "/")
+    let f = full.replace("\\", "/")
+    if f.starts_with(b) && f.len() > b.len() {
+        let rest = f[b.len()..f.len()].clone()
+        if rest.starts_with("/") {
+            return rest[1..rest.len()].clone()
+        }
+        return rest
+    }
+    f
+}
+
+priv fn trim_snippet(line: str) -> str {
+    let t = line.trim()
+    if t.len() <= 180 {
+        return t
+    }
+    let cut = t.floor_char_boundary(180)
+    "${t[0..cut]}..."
+}
+
+priv struct GrepScope {
+    repo_name: str
+    repo_path: str
+}
+
+priv struct GrepCfg {
+    needle: str
+    case_sensitive: bool
+    cap: u64
+    max_depth: u64
+}
+
+priv fn search_file_text(
+    scope: GrepScope,
+    rel_path: str,
+    text: str,
+    cfg: GrepCfg,
+    mut hits: Vec<CodeGrepHit>,
+) {
+    let per_file: u64 = 0
+    let line_no: u64 = 1
+    for line in text.lines() {
+        if hits.len() >= cfg.cap || per_file >= 5 {
+            break
+        }
+        let matched = if cfg.case_sensitive {
+            line.contains(cfg.needle)
+        } else {
+            std.text.ascii_lower_str(line).contains(cfg.needle)
+        }
+        if matched {
+            hits.push(CodeGrepHit {
+                repo_name: scope.repo_name.clone(),
+                repo_path: scope.repo_path.clone(),
+                rel_path: rel_path.clone(),
+                line_number: line_no,
+                line_text: trim_snippet(line),
+            })
+            per_file += 1
+        }
+        line_no += 1
+    }
+}
+
+priv fn walk_grep_dir(
+    dir: str,
+    scope: GrepScope,
+    cfg: GrepCfg,
+    depth: u64,
+    mut files_scanned: u64,
+    mut hits: Vec<CodeGrepHit>,
+) needs { std.sys.Fs } {
+    if depth > cfg.max_depth || hits.len() >= cfg.cap {
+        return
+    }
+    let entries_opt = (try std.sys.Fs.list(dir)).ok()
+    let .Some(entries) = entries_opt else { return }
+
+    for entry in entries {
+        if hits.len() >= cfg.cap {
+            break
+        }
+        if entry.kind is .Dir {
+            if grep_skip_dir(entry.name) {
+                continue
+            }
+            let child = std.path.join(dir, entry.name)
+            // If walking a workspace root that contains sub-repos, detect `.git/HEAD`
+            let next_scope = GrepScope {
+                repo_name: scope.repo_name.clone(),
+                repo_path: scope.repo_path.clone(),
+            }
+            if depth == 0 {
+                let git_head = std.path.join(std.path.join(child, ".git"), "HEAD")
+                let is_repo = (try std.sys.Fs.exists(git_head)).ok() ?? false
+                if is_repo {
+                    next_scope = GrepScope {
+                        repo_name: entry.name.clone(),
+                        repo_path: child.clone(),
+                    }
+                }
+            }
+            walk_grep_dir(
+                child,
+                next_scope,
+                cfg,
+                depth + 1,
+                mut files_scanned,
+                mut hits,
+            )
+        } else if entry.kind is .File {
+            if grep_skip_file(entry.name) {
+                continue
+            }
+            let full = std.path.join(dir, entry.name)
+            let text_opt = (try std.sys.Fs.read_text(full)).ok()
+            let .Some(text) = text_opt else { continue }
+            if text.len() > 524288 {
+                continue
+            }
+            files_scanned += 1
+            let rel = grep_rel_path(scope.repo_path, full)
+            search_file_text(
+                scope,
+                rel,
+                text,
+                cfg,
+                mut hits,
+            )
+        }
+    }
+}
+
+/// Runs fast local full-text code search across workspace roots or a single repo path.
+pub fn run_code_grep(req: CodeGrepQuery) -> CodeGrepResponse needs { std.sys.Fs } {
+    let raw_q = req.query.trim()
+    let cap = if req.limit == 0 { 50 } else { req.limit }
+    let max_d = if req.max_depth == 0 { 6 } else { req.max_depth }
+    let hits: Vec<CodeGrepHit> = []
+    let files_scanned: u64 = 0
+
+    if raw_q.is_empty() {
+        return CodeGrepResponse {
+            ok: true,
+            engine: "blood-0.0.26",
+            files_scanned: 0,
+            matches: hits,
+        }
+    }
+
+    let needle = if req.case_sensitive {
+        raw_q
+    } else {
+        std.text.ascii_lower_str(raw_q)
+    }
+    let cfg = GrepCfg {
+        needle: needle,
+        case_sensitive: req.case_sensitive,
+        cap: cap,
+        max_depth: max_d,
+    }
+
+    for root in req.roots {
+        if hits.len() >= cap {
+            break
+        }
+        if root.trim().is_empty() {
+            continue
+        }
+        let scope = GrepScope {
+            repo_name: grep_basename(root),
+            repo_path: root.clone(),
+        }
+        walk_grep_dir(
+            root,
+            scope,
+            cfg,
+            0,
+            mut files_scanned,
+            mut hits,
+        )
+    }
+
+    CodeGrepResponse {
+        ok: true,
+        engine: "blood-0.0.26",
+        files_scanned: files_scanned,
+        matches: hits,
+    }
+}

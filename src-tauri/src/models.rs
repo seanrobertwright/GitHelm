@@ -596,3 +596,22 @@ pub struct LocalCommitItem {
     pub refs: Vec<String>,
     pub is_merge: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalCodeSearchHit {
+    pub repo_name: String,
+    pub repo_path: String,
+    pub rel_path: String,
+    pub line_number: u64,
+    pub line_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalCodeSearchResponse {
+    pub ok: bool,
+    pub engine: String,
+    pub files_scanned: u64,
+    pub matches: Vec<LocalCodeSearchHit>,
+    #[serde(default)]
+    pub elapsed_ms: f64,
+}

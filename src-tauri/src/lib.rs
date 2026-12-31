@@ -404,6 +404,7 @@ pub fn run() {
             commands::local_git::local_cherry_pick,
             commands::local_git::local_resolve_conflict,
             commands::engine_ai::blood_fuzzy_search,
+            commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
             commands::engine_ai::ask_githelm_ai,
         ])
@@ -565,5 +566,32 @@ mod tests {
         assert_eq!(files[1].status, "Conflicted");
         assert_eq!(files[2].status, "Modified");
         assert!(files[2].staged);
+    }
+
+    #[test]
+    fn fallback_local_code_search_finds_matches_and_respects_case() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let roots = vec![root.to_string_lossy().to_string()];
+        let res = blood_engine::fallback_rust_local_code_search(
+            "parse_githelm_deep_link",
+            &roots,
+            true,
+            10,
+            4,
+        );
+        assert!(res.ok);
+        assert!(res.files_scanned > 0);
+        assert!(!res.matches.is_empty());
+        assert!(res.matches.iter().any(|m| m.rel_path.ends_with("lib.rs")));
+
+        let upper_needle = "parse_githelm_deep_link".to_ascii_uppercase();
+        let miss = blood_engine::fallback_rust_local_code_search(
+            &upper_needle,
+            &roots,
+            true,
+            10,
+            4,
+        );
+        assert!(miss.matches.is_empty());
     }
 }
