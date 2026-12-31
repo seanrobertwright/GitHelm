@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import tauriConf from '../src-tauri/tauri.conf.json';
 import { parseSideBySidePatch } from './components/views/PrReviewPanel';
 import { toggleSplitSelection } from './App';
 import { inferLanguageFromFilename } from './components/common/CodeView';
 import { highlightCodeHtml } from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
+import { api, isTauriRuntime } from './lib/api';
 
-describe('GitHelm UI helpers', () => {
+describe('parseSideBySidePatch', () => {
+  it('returns an empty list for empty or whitespace-only patches', () => {
+    expect(parseSideBySidePatch('')).toEqual([]);
+    expect(parseSideBySidePatch('   \n  ')).toEqual([]);
+  });
+
   it('parses unified patches into aligned side-by-side line numbers', () => {
     const patch = [
       '@@ -10,3 +10,4 @@',
@@ -17,31 +24,122 @@ describe('GitHelm UI helpers', () => {
 
     const rows = parseSideBySidePatch(patch);
     expect(rows).toHaveLength(5);
-    expect(rows[0].kind).toBe('hunk');
-    expect(rows[1]).toMatchObject({ leftNum: 10, rightNum: 10, kind: 'ctx' });
+    expect(rows[0]).toMatchObject({ kind: 'hunk', leftNum: null, rightNum: null });
+    expect(rows[1]).toMatchObject({ leftNum: 10, rightNum: 10, kind: 'ctx', leftText: 'const a = 1;' });
     expect(rows[2]).toMatchObject({ leftNum: 11, rightNum: null, kind: 'del', leftText: 'const b = 2;' });
     expect(rows[3]).toMatchObject({ leftNum: null, rightNum: 11, kind: 'add', rightText: 'const b = 42;' });
     expect(rows[4]).toMatchObject({ leftNum: null, rightNum: 12, kind: 'add', rightText: 'const c = 99;' });
   });
 
+  it('resets line numbers accurately across multiple hunks', () => {
+    const patch = [
+      '@@ -1,2 +1,2 @@',
+      '-old header',
+      '+new header',
+      '@@ -40,2 +45,3 @@ fn example()',
+      ' keep()',
+      '+added()',
+    ].join('\n');
+
+    const rows = parseSideBySidePatch(patch);
+    expect(rows[1]).toMatchObject({ kind: 'del', leftNum: 1, rightNum: null });
+    expect(rows[2]).toMatchObject({ kind: 'add', leftNum: null, rightNum: 1 });
+    expect(rows[3]).toMatchObject({ kind: 'hunk' });
+    expect(rows[4]).toMatchObject({ kind: 'ctx', leftNum: 40, rightNum: 45 });
+    expect(rows[5]).toMatchObject({ kind: 'add', leftNum: null, rightNum: 46, rightText: 'added()' });
+  });
+});
+
+describe('toggleSplitSelection', () => {
   it('toggles zero-tab split-view selection cleanly without self-splitting active tab', () => {
     expect(toggleSplitSelection(null, 'room:home', 'room:home')).toBeNull();
     expect(toggleSplitSelection(null, 'repo:anomalyco/blood', 'room:home')).toBe('repo:anomalyco/blood');
     expect(toggleSplitSelection('repo:anomalyco/blood', 'repo:anomalyco/blood', 'room:home')).toBeNull();
   });
 
-  it('infers syntax languages including Blood and highlights code tokens', () => {
+  it('switches the split pane to a different target tab when another tab is already split', () => {
+    expect(
+      toggleSplitSelection('repo:owner/first', 'repo:owner/second', 'room:home'),
+    ).toBe('repo:owner/second');
+  });
+});
+
+describe('CodeView & MarkdownView syntax helpers', () => {
+  it('infers syntax languages across supported extensions and handles edge cases', () => {
     expect(inferLanguageFromFilename('search.blood')).toBe('rust');
+    expect(inferLanguageFromFilename('lib.rs')).toBe('rust');
     expect(inferLanguageFromFilename('App.tsx')).toBe('typescript');
-    const html = highlightCodeHtml('pub fn main() -> u8 { 0 }', 'blood');
-    expect(html).toContain('hljs-keyword');
+    expect(inferLanguageFromFilename('worker.MJS')).toBe('javascript');
+    expect(inferLanguageFromFilename('Cargo.toml')).toBe('ini');
+    expect(inferLanguageFromFilename('ci.yml')).toBe('yaml');
+    expect(inferLanguageFromFilename('script.ps1')).toBe('powershell');
+    expect(inferLanguageFromFilename('Dockerfile')).toBeUndefined();
+    expect(inferLanguageFromFilename('archive.unknownext')).toBeUndefined();
   });
 
-  it('resolves global G-navigation keyboard chords cleanly', () => {
+  it('highlights Blood via Rust grammar, strips language- prefix, and escapes HTML tags', () => {
+    const bloodHtml = highlightCodeHtml('pub fn main() -> u8 { 0 }', 'blood');
+    expect(bloodHtml).toContain('hljs-keyword');
+
+    const prefixedHtml = highlightCodeHtml('const x = 1;', 'language-typescript');
+    expect(prefixedHtml).toContain('hljs-keyword');
+
+    const escaped = highlightCodeHtml('<script>alert(1)</script>', 'xml');
+    expect(escaped).not.toContain('<script>');
+    expect(escaped).toContain('&lt;');
+  });
+});
+
+describe('resolveNavigationChord', () => {
+  it('resolves all G-navigation chords case-insensitively and ignores unmapped keys', () => {
     expect(resolveNavigationChord('h')).toBe('home');
     expect(resolveNavigationChord('I')).toBe('inbox');
     expect(resolveNavigationChord('l')).toBe('local');
     expect(resolveNavigationChord('b')).toBe('git-it');
+    expect(resolveNavigationChord('r')).toBe('repos');
+    expect(resolveNavigationChord('P')).toBe('prs');
+    expect(resolveNavigationChord('e')).toBe('explore');
+    expect(resolveNavigationChord('g')).toBe('gists');
+    expect(resolveNavigationChord('s')).toBe('settings');
     expect(resolveNavigationChord('z')).toBeNull();
+    expect(resolveNavigationChord('')).toBeNull();
+  });
+});
+
+describe('IPC browser-mode fallbacks', () => {
+  it('detects non-Tauri runtime and returns safe bootstrap & telemetry defaults', async () => {
+    expect(isTauriRuntime()).toBe(false);
+
+    const bootstrap = await api.getBootstrap();
+    expect(bootstrap.accounts).toEqual([]);
+    expect(bootstrap.active_login).toBeNull();
+    expect(bootstrap.settings.git_it_repo).toBe('my-hits');
+    expect(bootstrap.settings.theme).toBe('dark');
+    expect(bootstrap.blood_available).toBe(false);
+
+    const telemetry = await api.getTelemetry();
+    expect(telemetry.blood_available).toBe(false);
+    expect(telemetry.blood_version).toBe('Browser Preview');
+    expect(telemetry.rate_limit.limit).toBeGreaterThan(0);
+  });
+
+  it('rejects Tauri-only backend commands cleanly when running outside Tauri', async () => {
+    await expect(api.getMyRepos()).rejects.toThrow('Tauri runtime required for get_my_repos');
+    await expect(api.loginWithPat('ghp_test')).rejects.toThrow(
+      'Tauri runtime required for login_with_pat',
+    );
+  });
+});
+
+describe('Tauri security configuration', () => {
+  it('enforces a strict Content Security Policy in tauri.conf.json', () => {
+    const csp = tauriConf.app?.security?.csp;
+
+    expect(typeof csp).toBe('string');
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('unsafe-eval');
   });
 });
