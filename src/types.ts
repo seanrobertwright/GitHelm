@@ -490,6 +490,22 @@ export interface LocalRepoStatus {
   last_commit_summary: string;
 }
 
+export interface LocalStashEntry {
+  stash_ref: string;
+  message: string;
+  relative_time: string;
+}
+
+export interface LocalCommitItem {
+  sha: string;
+  short_sha: string;
+  summary: string;
+  author: string;
+  relative_time: string;
+  refs: string[];
+  is_merge: boolean;
+}
+
 export interface SearchCandidate {
   id: string;
   kind: string;

@@ -5,6 +5,7 @@ import { toggleSplitSelection } from './App';
 import { inferLanguageFromFilename } from './components/common/CodeView';
 import { highlightCodeHtml } from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
+import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
 import { api, isTauriRuntime } from './lib/api';
 
 describe('parseSideBySidePatch', () => {
@@ -141,5 +142,39 @@ describe('Tauri security configuration', () => {
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toContain('unsafe-eval');
+  });
+});
+
+describe('LocalWorkshopView power-tool helpers', () => {
+  it('partitions changed files into conflicted, staged, and unstaged buckets', () => {
+    const result = partitionChangedFiles([
+      { path: 'src/App.tsx', status: 'Conflicted', staged: false },
+      { path: 'src/lib/api.ts', status: 'Modified', staged: true },
+      { path: 'README.md', status: 'Untracked', staged: false },
+      { path: 'Cargo.toml', status: 'Added', staged: true },
+    ]);
+
+    expect(result.conflicted.map((f) => f.path)).toEqual(['src/App.tsx']);
+    expect(result.staged.map((f) => f.path)).toEqual(['src/lib/api.ts', 'Cargo.toml']);
+    expect(result.unstaged.map((f) => f.path)).toEqual(['README.md']);
+  });
+
+  it('counts git merge conflict markers in diffs and file previews', () => {
+    const conflicted = [
+      '<<<<<<< HEAD',
+      'const a = 1;',
+      '=======',
+      'const a = 2;',
+      '>>>>>>> feat/branch',
+      '<<<<<<< HEAD',
+      '+foo',
+      '=======',
+      '+bar',
+      '>>>>>>> feat/branch',
+    ].join('\n');
+
+    expect(countConflictMarkers(conflicted)).toBe(2);
+    expect(countConflictMarkers('const clean = true;')).toBe(0);
+    expect(countConflictMarkers('')).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 use crate::blood_engine::scan_roots_with_blood;
-use crate::models::{LocalFileChange, LocalRepoStatus};
+use crate::models::{LocalCommitItem, LocalFileChange, LocalRepoStatus, LocalStashEntry};
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -113,6 +113,7 @@ pub fn parse_porcelain_status(raw: &str) -> (u64, u64, Vec<LocalFileChange>) {
         let code = &line[0..2];
         let path = line[3..].trim().to_string();
         let (status, staged) = match code {
+            "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => ("Conflicted", false),
             "??" => ("Untracked", false),
             "A " | "AM" => ("Added", true),
             "M " | "MM" => ("Modified", true),
@@ -169,6 +170,186 @@ pub async fn save_snapshot(repo_path: &str, summary: &str) -> Result<String, Str
     }
     run_git(repo_path, &["add", "-A"]).await?;
     run_git(repo_path, &["commit", "-m", msg]).await
+}
+
+pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["add", "--", file_path]).await?;
+    Ok(format!("Staged {file_path}"))
+}
+
+pub async fn unstage_file(repo_path: &str, file_path: &str) -> Result<String, String> {
+    if run_git(repo_path, &["reset", "HEAD", "--", file_path]).await.is_err() {
+        // Unborn HEAD fallback (initial commit before first commit exists)
+        run_git(repo_path, &["rm", "--cached", "--", file_path]).await?;
+    }
+    Ok(format!("Unstaged {file_path}"))
+}
+
+pub async fn stage_all(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["add", "-A"]).await?;
+    Ok("Staged all changes".to_string())
+}
+
+pub async fn unstage_all(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["reset", "HEAD"]).await?;
+    Ok("Unstaged all changes".to_string())
+}
+
+pub async fn commit_staged(
+    repo_path: &str,
+    summary: &str,
+    amend: bool,
+) -> Result<String, String> {
+    let msg = summary.trim();
+    if msg.is_empty() && !amend {
+        return Err("Enter a short 1-line commit summary.".to_string());
+    }
+    if amend {
+        if msg.is_empty() {
+            run_git(repo_path, &["commit", "--amend", "--no-edit"]).await
+        } else {
+            run_git(repo_path, &["commit", "--amend", "-m", msg]).await
+        }
+    } else {
+        run_git(repo_path, &["commit", "-m", msg]).await
+    }
+}
+
+pub fn parse_stash_list(raw: &str) -> Vec<LocalStashEntry> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split('\x1f').collect();
+            if parts.len() < 3 {
+                return None;
+            }
+            Some(LocalStashEntry {
+                stash_ref: parts[0].trim().to_string(),
+                message: parts[1].trim().to_string(),
+                relative_time: parts[2].trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+pub async fn list_stashes(repo_path: &str) -> Result<Vec<LocalStashEntry>, String> {
+    let out = run_git(repo_path, &["stash", "list", "--pretty=%gd%x1f%s%x1f%cr"])
+        .await
+        .unwrap_or_default();
+    Ok(parse_stash_list(&out))
+}
+
+pub async fn create_stash(
+    repo_path: &str,
+    message: &str,
+    include_untracked: bool,
+) -> Result<String, String> {
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("-u");
+    }
+    let trimmed = message.trim();
+    if !trimmed.is_empty() {
+        args.push("-m");
+        args.push(trimmed);
+    }
+    run_git(repo_path, &args).await
+}
+
+pub async fn apply_stash(repo_path: &str, stash_ref: &str) -> Result<String, String> {
+    run_git(repo_path, &["stash", "apply", stash_ref.trim()]).await
+}
+
+pub async fn pop_stash(repo_path: &str, stash_ref: &str) -> Result<String, String> {
+    run_git(repo_path, &["stash", "pop", stash_ref.trim()]).await
+}
+
+pub async fn drop_stash(repo_path: &str, stash_ref: &str) -> Result<String, String> {
+    run_git(repo_path, &["stash", "drop", stash_ref.trim()]).await
+}
+
+pub fn parse_local_commit_log(raw: &str) -> Vec<LocalCommitItem> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split('\x1f').collect();
+            if parts.len() < 7 {
+                return None;
+            }
+            let refs = parts[5]
+                .split(',')
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
+            let parent_count = parts[6].split_whitespace().count();
+            Some(LocalCommitItem {
+                sha: parts[0].trim().to_string(),
+                short_sha: parts[1].trim().to_string(),
+                summary: parts[2].trim().to_string(),
+                author: parts[3].trim().to_string(),
+                relative_time: parts[4].trim().to_string(),
+                refs,
+                is_merge: parent_count > 1,
+            })
+        })
+        .collect()
+}
+
+pub async fn list_local_commits(
+    repo_path: &str,
+    limit: u64,
+) -> Result<Vec<LocalCommitItem>, String> {
+    let cap = limit.clamp(1, 200).to_string();
+    let out = run_git(
+        repo_path,
+        &[
+            "log",
+            "-n",
+            &cap,
+            "--pretty=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%D%x1f%P",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    Ok(parse_local_commit_log(&out))
+}
+
+pub async fn get_local_commit_diff(repo_path: &str, sha: &str) -> Result<String, String> {
+    run_git(repo_path, &["show", "--stat", "--patch", sha.trim()]).await
+}
+
+pub async fn cherry_pick_commit(repo_path: &str, sha: &str) -> Result<String, String> {
+    run_git(repo_path, &["cherry-pick", sha.trim()]).await
+}
+
+pub async fn resolve_conflict(
+    repo_path: &str,
+    file_path: &str,
+    strategy: &str,
+) -> Result<String, String> {
+    match strategy {
+        "ours" => {
+            run_git(repo_path, &["checkout", "--ours", "--", file_path]).await?;
+            run_git(repo_path, &["add", "--", file_path]).await?;
+            Ok(format!("Resolved {file_path} using ours"))
+        }
+        "theirs" => {
+            run_git(repo_path, &["checkout", "--theirs", "--", file_path]).await?;
+            run_git(repo_path, &["add", "--", file_path]).await?;
+            Ok(format!("Resolved {file_path} using theirs"))
+        }
+        "mark_resolved" => {
+            run_git(repo_path, &["add", "--", file_path]).await?;
+            Ok(format!("Marked {file_path} resolved"))
+        }
+        _ => Err(format!("Unknown conflict resolution strategy: {strategy}")),
+    }
 }
 
 pub async fn sync_with_github(repo_path: &str) -> Result<String, String> {
