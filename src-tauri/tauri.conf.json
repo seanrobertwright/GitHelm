@@ -31,6 +31,12 @@
       "desktop": {
         "schemes": ["githelm"]
       }
+    },
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/seanrobertwright/GitHelm/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {

@@ -544,6 +544,22 @@ export interface UpdateCheckResult {
   update_available: boolean;
   release_url: string;
   release_notes: string;
+  in_app_updater_ready?: boolean;
+}
+
+export interface UpdateProgressEvent {
+  status: 'checking' | 'downloading' | 'installing' | 'restarting' | 'error' | string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+  message: string;
+}
+
+export interface InstallUpdateResult {
+  installed: boolean;
+  version: string | null;
+  fallback_url: string | null;
+  message: string;
 }
 
 export interface BootstrapState {

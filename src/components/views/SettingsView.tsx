@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { ArrowUpCircle, Bookmark, CheckCircle2, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
-import { api, openExternalUrl } from '../../lib/api';
-import type { AiProviderStatus, AppSettings, UpdateCheckResult } from '../../types';
+import React, { useEffect, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { ArrowUpCircle, Bookmark, CheckCircle2, Download, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
+import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
+import type { AiProviderStatus, AppSettings, UpdateCheckResult, UpdateProgressEvent } from '../../types';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -24,7 +25,47 @@ export function SettingsView({
   const [rootsText, setRootsText] = useState(settings.workspace_roots.join('\n'));
   const [savedNotice, setSavedNotice] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    listen<UpdateProgressEvent>('githelm://update-progress', (ev) => {
+      if (!active) return;
+      setUpdateProgress(ev.payload);
+      setUpdateStatusMsg(ev.payload.message);
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo) return;
+    setInstallingUpdate(true);
+    setUpdateProgress(null);
+    setUpdateStatusMsg(null);
+    try {
+      const res = await api.installAppUpdate();
+      setUpdateStatusMsg(res.message);
+      if (!res.installed && res.fallback_url) {
+        await openExternalUrl(res.fallback_url);
+      }
+    } catch (err) {
+      setUpdateStatusMsg(String(err));
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,49 +241,83 @@ export function SettingsView({
           className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 font-mono text-[var(--gh-text)]"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--gh-border)] pt-3">
-          <div className="text-[11px] text-[var(--gh-muted)]">
-            {updateStatusMsg ||
-              (updateInfo?.update_available
-                ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
-                : `GitHelm v${updateInfo?.current_version || '0.1.0'} — up to date`)}
-          </div>
-          <div className="flex items-center gap-2">
-            {updateInfo?.update_available && (
+        <div className="space-y-2 border-t border-[var(--gh-border)] pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] text-[var(--gh-muted)]">
+              {updateStatusMsg ||
+                (updateInfo?.update_available
+                  ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
+                  : `GitHelm v${updateInfo?.current_version || '0.1.0'} — up to date`)}
+            </div>
+            <div className="flex items-center gap-2">
+              {updateInfo?.update_available && (
+                <>
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onClick={handleInstallUpdate}
+                    className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                  >
+                    {updateInfo.in_app_updater_ready ? (
+                      <Download className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowUpCircle className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {installingUpdate
+                        ? updateProgress?.percent != null
+                          ? `Installing (${updateProgress.percent}%)…`
+                          : 'Installing…'
+                        : updateInfo.in_app_updater_ready
+                          ? `Install & Restart v${updateInfo.latest_version}`
+                          : `Update to v${updateInfo.latest_version}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(updateInfo.release_url)}
+                    className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 font-medium text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                    title="Open GitHub Release notes in browser"
+                  >
+                    Release Notes ↗
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => openExternalUrl(updateInfo.release_url)}
-                className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white"
+                disabled={checkingUpdate || installingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  setUpdateStatusMsg(null);
+                  try {
+                    const res = await api.checkForUpdates();
+                    onUpdateInfoChange(res);
+                    setUpdateStatusMsg(
+                      res.update_available
+                        ? `New release found: v${res.latest_version}!`
+                        : res.release_notes || `GitHelm v${res.current_version} is up to date.`,
+                    );
+                  } catch (err) {
+                    setUpdateStatusMsg(String(err));
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+                className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-50"
               >
-                <ArrowUpCircle className="h-3.5 w-3.5" />
-                <span>Download v{updateInfo.latest_version}</span>
+                {checkingUpdate ? 'Checking…' : 'Check for Updates'}
               </button>
-            )}
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={async () => {
-                setCheckingUpdate(true);
-                setUpdateStatusMsg(null);
-                try {
-                  const res = await api.checkForUpdates();
-                  onUpdateInfoChange(res);
-                  setUpdateStatusMsg(
-                    res.update_available
-                      ? `New release found: v${res.latest_version}!`
-                      : res.release_notes || `GitHelm v${res.current_version} is up to date.`,
-                  );
-                } catch (err) {
-                  setUpdateStatusMsg(String(err));
-                } finally {
-                  setCheckingUpdate(false);
-                }
-              }}
-              className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
-            >
-              {checkingUpdate ? 'Checking…' : 'Check for Updates'}
-            </button>
+            </div>
           </div>
+
+          {installingUpdate && updateProgress && (
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--gh-canvas)]">
+              <div
+                className="h-full bg-[var(--gh-accent)] transition-all duration-200"
+                style={{ width: `${updateProgress.percent ?? 15}%` }}
+              />
+            </div>
+          )}
         </div>
       </section>
 

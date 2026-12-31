@@ -129,10 +129,13 @@ describe('IPC browser-mode fallbacks', () => {
     await expect(api.loginWithPat('ghp_test')).rejects.toThrow(
       'Tauri runtime required for login_with_pat',
     );
+    await expect(api.installAppUpdate()).rejects.toThrow(
+      'Tauri runtime required for install_app_update',
+    );
   });
 });
 
-describe('Tauri security configuration', () => {
+describe('Tauri security & updater configuration', () => {
   it('enforces a strict Content Security Policy in tauri.conf.json', () => {
     const csp = tauriConf.app?.security?.csp;
 
@@ -142,6 +145,13 @@ describe('Tauri security configuration', () => {
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toContain('unsafe-eval');
+  });
+
+  it('configures the GitHub Releases latest.json updater endpoint', () => {
+    const endpoints = tauriConf.plugins?.updater?.endpoints ?? [];
+    expect(endpoints).toContain(
+      'https://github.com/seanrobertwright/GitHelm/releases/latest/download/latest.json',
+    );
   });
 });
 

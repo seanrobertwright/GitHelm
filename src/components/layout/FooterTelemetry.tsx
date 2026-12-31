@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { Activity, ArrowUpCircle, BookmarkCheck, Cpu, Database, GitBranch, RefreshCw, Sparkles } from 'lucide-react';
 import type { EngineTelemetry, LocalRepoStatus, UpdateCheckResult } from '../../types';
-import { openExternalUrl } from '../../lib/api';
+import { api, openExternalUrl } from '../../lib/api';
 
 interface FooterTelemetryProps {
   telemetry: EngineTelemetry;
@@ -25,6 +26,27 @@ export function FooterTelemetry({
   onOpenLocalWorkshop,
   onOpenAiSettings,
 }: FooterTelemetryProps) {
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const handleQuickUpdate = async () => {
+    if (!updateInfo) return;
+    if (!updateInfo.in_app_updater_ready) {
+      await openExternalUrl(updateInfo.release_url);
+      return;
+    }
+    setInstallingUpdate(true);
+    try {
+      const res = await api.installAppUpdate();
+      if (!res.installed && res.fallback_url) {
+        await openExternalUrl(res.fallback_url);
+      }
+    } catch {
+      await openExternalUrl(updateInfo.release_url);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
+
   const pct =
     telemetry.rate_limit.limit > 0
       ? Math.round((telemetry.rate_limit.remaining / telemetry.rate_limit.limit) * 100)
@@ -130,12 +152,17 @@ export function FooterTelemetry({
         {updateInfo?.update_available && (
           <button
             type="button"
-            onClick={() => openExternalUrl(updateInfo.release_url)}
-            className="flex items-center gap-1 rounded bg-[var(--gh-accent)] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[var(--gh-accent-hover)]"
-            title={`Download GitHelm v${updateInfo.latest_version}`}
+            disabled={installingUpdate}
+            onClick={handleQuickUpdate}
+            className="flex items-center gap-1 rounded bg-[var(--gh-accent)] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-60"
+            title={
+              updateInfo.in_app_updater_ready
+                ? `Install & restart GitHelm v${updateInfo.latest_version}`
+                : `Download GitHelm v${updateInfo.latest_version}`
+            }
           >
-            <ArrowUpCircle className="h-3 w-3" />
-            <span>v{updateInfo.latest_version}</span>
+            <ArrowUpCircle className={`h-3 w-3 ${installingUpdate ? 'animate-pulse' : ''}`} />
+            <span>{installingUpdate ? 'Updating…' : `v${updateInfo.latest_version}`}</span>
           </button>
         )}
       </div>

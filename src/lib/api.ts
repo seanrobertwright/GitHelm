@@ -19,6 +19,7 @@ import type {
   GistItem,
   GitItDocument,
   GitItHit,
+  InstallUpdateResult,
   IssueItem,
   LocalCommitItem,
   LocalRepoStatus,
@@ -33,6 +34,7 @@ import type {
   RepoSummary,
   SearchCandidate,
   SearchResponse,
+  UpdateCheckResult,
   UserProfileBundle,
   WikiPage,
   WorkflowJobItem,
@@ -350,14 +352,8 @@ export const api = {
   listAiProviders: () => call<AiProviderStatus[]>('list_ai_providers'),
   askAi: (prompt: string) =>
     call<{ answer: string; provider: string }>('ask_githelm_ai', { prompt }),
-  checkForUpdates: () =>
-    call<{
-      current_version: string;
-      latest_version: string;
-      update_available: boolean;
-      release_url: string;
-      release_notes: string;
-    }>('check_for_updates'),
+  checkForUpdates: () => call<UpdateCheckResult>('check_for_updates'),
+  installAppUpdate: () => call<InstallUpdateResult>('install_app_update'),
 
   listRepoRefs: (owner: string, repo: string) =>
     call<RepoRefItem[]>('list_repo_refs', { owner, repo }),

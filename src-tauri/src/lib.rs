@@ -285,6 +285,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
             let _ = setup_system_tray(app.handle());
@@ -335,6 +336,7 @@ pub fn run() {
             commands::issues_prs::update_issue_labels,
             commands::engine_ai::send_desktop_toast,
             commands::engine_ai::check_for_updates,
+            commands::engine_ai::install_app_update,
             commands::repos::list_repo_refs,
             commands::repos::list_repo_commits,
             commands::repos::get_commit_detail,
@@ -512,6 +514,13 @@ mod tests {
         assert!(updater::is_newer_version("0.1.0", "0.1.1"));
         assert!(!updater::is_newer_version("0.1.0", "v0.1.0"));
         assert!(!updater::is_newer_version("0.2.0", "v0.1.9"));
+        assert!(!updater::is_in_app_updater_configured(None));
+        assert!(!updater::is_in_app_updater_configured(Some("   ")));
+        assert!(updater::is_in_app_updater_configured(Some("dW50cnVzdGVkIGNvbW1lbnQ=")));
+        assert_eq!(updater::compute_download_percent(50, Some(200)), Some(25));
+        assert_eq!(updater::compute_download_percent(250, Some(200)), Some(100));
+        assert_eq!(updater::compute_download_percent(50, Some(0)), None);
+        assert_eq!(updater::compute_download_percent(50, None), None);
     }
 
     #[test]
