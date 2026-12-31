@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
   Check,
   Code2,
   FolderOpen,
   GitBranch,
+  GitCommitHorizontal,
+  GitMerge,
   GitPullRequest,
   HardDrive,
+  History,
+  Minus,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -14,8 +21,46 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../../lib/api';
-import type { LocalRepoStatus } from '../../types';
+import type {
+  LocalCommitItem,
+  LocalFileChange,
+  LocalRepoStatus,
+  LocalStashEntry,
+} from '../../types';
 import { CreatePrModal } from '../modals/CreatePrModal';
+
+export function partitionChangedFiles(files: LocalFileChange[]): {
+  conflicted: LocalFileChange[];
+  staged: LocalFileChange[];
+  unstaged: LocalFileChange[];
+} {
+  const conflicted: LocalFileChange[] = [];
+  const staged: LocalFileChange[] = [];
+  const unstaged: LocalFileChange[] = [];
+  for (const f of files) {
+    if (f.status === 'Conflicted') {
+      conflicted.push(f);
+    } else if (f.staged) {
+      staged.push(f);
+    } else {
+      unstaged.push(f);
+    }
+  }
+  return { conflicted, staged, unstaged };
+}
+
+export function countConflictMarkers(text: string): number {
+  if (!text) return 0;
+  let count = 0;
+  for (const line of text.split('\n')) {
+    if (/^[+\s]?<{7}\s/.test(line)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+type WorkshopTab = 'changes' | 'history' | 'stashes';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -35,23 +80,47 @@ export function LocalWorkshopView({
   const activeRepo =
     localRepos.find((r) => r.path === selectedRepoPath) ?? localRepos[0] ?? null;
 
+  const [workshopTab, setWorkshopTab] = useState<WorkshopTab>('changes');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffText, setDiffText] = useState<string>('');
   const [snapshotSummary, setSnapshotSummary] = useState('');
+  const [amendCommit, setAmendCommit] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
   const [branches, setBranches] = useState<string[]>([]);
+  const [stashes, setStashes] = useState<LocalStashEntry[]>([]);
+  const [stashMessage, setStashMessage] = useState('');
+  const [stashIncludeUntracked, setStashIncludeUntracked] = useState(true);
+  const [commits, setCommits] = useState<LocalCommitItem[]>([]);
+  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
+  const [commitDiffText, setCommitDiffText] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [createPrOpen, setCreatePrOpen] = useState(false);
 
+  const loadRepoExtras = async (repoPath: string) => {
+    const [br, st, cm] = await Promise.all([
+      api.localListBranches(repoPath).catch(() => [] as string[]),
+      api.localListStashes(repoPath).catch(() => [] as LocalStashEntry[]),
+      api.localListCommits(repoPath, 40).catch(() => [] as LocalCommitItem[]),
+    ]);
+    setBranches(br);
+    setStashes(st);
+    setCommits(cm);
+    setSelectedCommitSha((prev) =>
+      prev && cm.some((c) => c.sha === prev) ? prev : (cm[0]?.sha ?? null),
+    );
+  };
+
   useEffect(() => {
     if (!activeRepo) return;
     const firstFile = activeRepo.changed_files[0]?.path ?? null;
-    setSelectedFile(firstFile);
-    api.localListBranches(activeRepo.path).then(setBranches).catch(() => setBranches([]));
-  }, [activeRepo?.path, activeRepo?.changed_files.length]);
+    setSelectedFile((prev) =>
+      prev && activeRepo.changed_files.some((f) => f.path === prev) ? prev : firstFile,
+    );
+    void loadRepoExtras(activeRepo.path);
+  }, [activeRepo?.path, activeRepo?.changed_files.length, activeRepo?.branch]);
 
   useEffect(() => {
     if (!activeRepo) {
@@ -62,7 +131,18 @@ export function LocalWorkshopView({
       .getLocalDiff(activeRepo.path, selectedFile ?? undefined)
       .then(setDiffText)
       .catch((e) => setDiffText(String(e)));
-  }, [activeRepo?.path, selectedFile]);
+  }, [activeRepo?.path, selectedFile, activeRepo?.changed_files.length]);
+
+  useEffect(() => {
+    if (!activeRepo || !selectedCommitSha) {
+      setCommitDiffText('');
+      return;
+    }
+    api
+      .localGetCommitDiff(activeRepo.path, selectedCommitSha)
+      .then(setCommitDiffText)
+      .catch((e) => setCommitDiffText(String(e)));
+  }, [activeRepo?.path, selectedCommitSha]);
 
   const filteredRepos = localRepos.filter(
     (r) =>
@@ -78,6 +158,9 @@ export function LocalWorkshopView({
     try {
       await fn();
       await onRefreshLocalRepos();
+      if (activeRepo) {
+        await loadRepoExtras(activeRepo.path);
+      }
       setNotice(label);
     } catch (e) {
       setError(String(e));
@@ -102,6 +185,38 @@ export function LocalWorkshopView({
       setBusy(false);
     }
   };
+
+  const { conflicted, staged, unstaged } = partitionChangedFiles(activeRepo?.changed_files ?? []);
+  const selectedConflict = conflicted.find((f) => f.path === selectedFile) ?? null;
+  const conflictMarkerCount = countConflictMarkers(diffText);
+  const useStagedCommit = amendCommit || staged.length > 0;
+  const canCommit =
+    !busy &&
+    conflicted.length === 0 &&
+    (amendCommit || (activeRepo?.changed_files.length ?? 0) > 0) &&
+    (amendCommit || Boolean(snapshotSummary.trim()));
+
+  const renderDiffLines = (text: string, emptyFallback: string) => (
+    <pre className="font-mono text-xs leading-relaxed">
+      {(text || emptyFallback).split('\n').map((line, idx) => {
+        const cls =
+          /^[+\s]?(<{7}|={7}|>{7})/.test(line)
+            ? 'bg-amber-500/20 text-amber-300 font-semibold'
+            : line.startsWith('+') && !line.startsWith('+++')
+              ? 'bg-emerald-500/15 text-emerald-300'
+              : line.startsWith('-') && !line.startsWith('---')
+                ? 'bg-red-500/15 text-red-300'
+                : line.startsWith('@@')
+                  ? 'text-[var(--gh-accent)] font-semibold'
+                  : 'text-[var(--gh-muted)]';
+        return (
+          <div key={idx} className={`px-2 ${cls}`}>
+            {line || ' '}
+          </div>
+        );
+      })}
+    </pre>
+  );
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -263,14 +378,30 @@ export function LocalWorkshopView({
 
           {/* Human-First Controls Strip */}
           <div className="grid grid-cols-1 gap-3 border-b border-[var(--gh-border)] bg-[var(--gh-panel)] px-5 py-3 lg:grid-cols-12">
-            <div className="flex gap-2 lg:col-span-6">
+            <div className="flex flex-wrap items-center gap-2 lg:col-span-6">
               <input
                 type="text"
                 value={snapshotSummary}
                 onChange={(e) => setSnapshotSummary(e.target.value)}
-                placeholder="1-line note describing what you changed (e.g. Add dark theme toggle)…"
-                className="flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-1.5 text-xs text-[var(--gh-text)]"
+                placeholder={
+                  amendCommit
+                    ? 'Optional new commit message (blank keeps previous message)…'
+                    : '1-line note describing what you changed (e.g. Add dark theme toggle)…'
+                }
+                className="min-w-48 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-1.5 text-xs text-[var(--gh-text)]"
               />
+              <label
+                title="Amend the most recent commit instead of creating a new one"
+                className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--gh-muted)] select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={amendCommit}
+                  onChange={(e) => setAmendCommit(e.target.checked)}
+                  className="accent-[var(--gh-accent)]"
+                />
+                <span>Amend</span>
+              </label>
               <button
                 type="button"
                 disabled={busy || activeRepo.changed_files.length === 0}
@@ -283,17 +414,35 @@ export function LocalWorkshopView({
               </button>
               <button
                 type="button"
-                disabled={busy || activeRepo.changed_files.length === 0 || !snapshotSummary.trim()}
+                disabled={!canCommit}
                 onClick={() =>
-                  runAction('Saved snapshot cleanly!', async () => {
-                    await api.localSaveSnapshot(activeRepo.path, snapshotSummary);
-                    setSnapshotSummary('');
-                  })
+                  runAction(
+                    amendCommit
+                      ? 'Amended last commit cleanly!'
+                      : useStagedCommit
+                        ? `Committed ${staged.length} staged file(s)!`
+                        : 'Saved snapshot cleanly!',
+                    async () => {
+                      if (useStagedCommit) {
+                        await api.localCommitStaged(activeRepo.path, snapshotSummary, amendCommit);
+                      } else {
+                        await api.localSaveSnapshot(activeRepo.path, snapshotSummary);
+                      }
+                      setSnapshotSummary('');
+                      setAmendCommit(false);
+                    },
+                  )
                 }
                 className="flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-40"
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>Save Snapshot</span>
+                <span>
+                  {amendCommit
+                    ? 'Amend Commit'
+                    : staged.length > 0
+                      ? `Commit Staged (${staged.length})`
+                      : 'Save Snapshot'}
+                </span>
               </button>
             </div>
 
@@ -371,81 +520,537 @@ export function LocalWorkshopView({
             </div>
           </div>
 
-          {/* Changed Files + Visual Red/Green Diff */}
-          <div className="flex flex-1 overflow-hidden">
-            <div className="w-72 shrink-0 overflow-y-auto border-r border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">
-              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--gh-subtle)]">
-                Changed Files ({activeRepo.changed_files.length})
-              </div>
-              {activeRepo.changed_files.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-[var(--gh-subtle)]">
-                  <Check className="mb-2 h-6 w-6 text-emerald-400" />
-                  <span>Working folder is clean.</span>
-                  <span className="mt-1 text-[11px]">Last save: {activeRepo.last_commit_summary}</span>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {activeRepo.changed_files.map((f) => (
-                    <div
-                      key={f.path}
-                      className={`group flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
-                        selectedFile === f.path
-                          ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)]'
-                          : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFile(f.path)}
-                        className="min-w-0 flex-1 truncate text-left"
-                        title={f.path}
-                      >
-                        <span className="mr-1.5 font-mono text-[10px] text-[var(--gh-accent)]">
-                          {f.status[0]}
+          {/* Power-Tools Sub-Tabs: Changes | History | Stashes */}
+          <div className="flex items-center gap-1 border-b border-[var(--gh-border)] bg-[var(--gh-surface)] px-5 py-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('changes')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'changes'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Changes ({activeRepo.changed_files.length})</span>
+              {conflicted.length > 0 && (
+                <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {conflicted.length} conflict
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('history')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'history'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <History className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>History ({commits.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('stashes')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'stashes'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Archive className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Stashes ({stashes.length})</span>
+            </button>
+          </div>
+
+          {/* Tab 1: Granular Staging + Conflict Resolver + Visual Diff */}
+          {workshopTab === 'changes' && (
+            <div className="flex flex-1 overflow-hidden">
+              <div className="w-80 shrink-0 space-y-4 overflow-y-auto border-r border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">
+                {activeRepo.changed_files.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-[var(--gh-subtle)]">
+                    <Check className="mb-2 h-6 w-6 text-emerald-400" />
+                    <span>Working folder is clean.</span>
+                    <span className="mt-1 text-[11px]">
+                      Last save: {activeRepo.last_commit_summary}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    {/* Merge Conflicts */}
+                    {conflicted.length > 0 && (
+                      <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-2">
+                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-red-300">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          <span>Merge Conflicts ({conflicted.length})</span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {conflicted.map((f) => (
+                            <div
+                              key={f.path}
+                              className={`rounded-md px-2 py-1.5 text-xs ${
+                                selectedFile === f.path
+                                  ? 'bg-red-500/20 text-white'
+                                  : 'text-red-200 hover:bg-red-500/15'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setSelectedFile(f.path)}
+                                className="w-full truncate text-left font-medium"
+                                title={f.path}
+                              >
+                                ! {f.path}
+                              </button>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runAction(`Resolved ${f.path} (kept ours)`, () =>
+                                      api.localResolveConflict(activeRepo.path, f.path, 'ours'),
+                                    )
+                                  }
+                                  className="rounded border border-red-400/40 bg-[var(--gh-canvas)] px-1.5 py-0.5 text-[10px] text-red-200 hover:bg-red-500/20"
+                                >
+                                  Keep Ours
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runAction(`Resolved ${f.path} (kept theirs)`, () =>
+                                      api.localResolveConflict(activeRepo.path, f.path, 'theirs'),
+                                    )
+                                  }
+                                  className="rounded border border-red-400/40 bg-[var(--gh-canvas)] px-1.5 py-0.5 text-[10px] text-red-200 hover:bg-red-500/20"
+                                >
+                                  Keep Theirs
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runAction(`Marked ${f.path} resolved`, () =>
+                                      api.localResolveConflict(
+                                        activeRepo.path,
+                                        f.path,
+                                        'mark_resolved',
+                                      ),
+                                    )
+                                  }
+                                  className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/25"
+                                >
+                                  Mark Resolved
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Staged Changes */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                          Staged Changes ({staged.length})
                         </span>
-                        {f.path}
-                      </button>
+                        {staged.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction('Unstaged all files', () =>
+                                api.localUnstageAll(activeRepo.path),
+                              )
+                            }
+                            className="text-[10px] text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                          >
+                            Unstage All
+                          </button>
+                        )}
+                      </div>
+                      {staged.length === 0 ? (
+                        <div className="rounded border border-dashed border-[var(--gh-border)] px-2.5 py-2 text-[11px] text-[var(--gh-subtle)]">
+                          Click + on any file to stage selectively, or click Save Snapshot to commit
+                          all.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {staged.map((f) => (
+                            <div
+                              key={`staged:${f.path}`}
+                              className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-xs ${
+                                selectedFile === f.path
+                                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)]'
+                                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setSelectedFile(f.path)}
+                                className="min-w-0 flex-1 truncate text-left"
+                                title={f.path}
+                              >
+                                <span className="mr-1.5 font-mono text-[10px] text-emerald-400">
+                                  {f.status[0]}
+                                </span>
+                                {f.path}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  runAction(`Unstaged ${f.path}`, () =>
+                                    api.localUnstageFile(activeRepo.path, f.path),
+                                  )
+                                }
+                                title={`Unstage ${f.path}`}
+                                aria-label={`Unstage ${f.path}`}
+                                className="ml-1 rounded p-1 text-[var(--gh-subtle)] hover:bg-[var(--gh-canvas)] hover:text-[var(--gh-text)]"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Unstaged Changes */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gh-subtle)]">
+                          Unstaged Changes ({unstaged.length})
+                        </span>
+                        {unstaged.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction('Staged all files', () =>
+                                api.localStageAll(activeRepo.path),
+                              )
+                            }
+                            className="text-[10px] text-[var(--gh-accent)] hover:underline"
+                          >
+                            Stage All
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        {unstaged.map((f) => (
+                          <div
+                            key={`unstaged:${f.path}`}
+                            className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-xs ${
+                              selectedFile === f.path
+                                ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)]'
+                                : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedFile(f.path)}
+                              className="min-w-0 flex-1 truncate text-left"
+                              title={f.path}
+                            >
+                              <span className="mr-1.5 font-mono text-[10px] text-[var(--gh-accent)]">
+                                {f.status[0]}
+                              </span>
+                              {f.path}
+                            </button>
+                            <div className="ml-1 flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  runAction(`Staged ${f.path}`, () =>
+                                    api.localStageFile(activeRepo.path, f.path),
+                                  )
+                                }
+                                title={`Stage ${f.path}`}
+                                aria-label={`Stage ${f.path}`}
+                                className="rounded p-1 text-[var(--gh-subtle)] hover:bg-[var(--gh-canvas)] hover:text-emerald-400"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  runAction(`Discarded changes in ${f.path}`, () =>
+                                    api.localDiscardFile(activeRepo.path, f.path),
+                                  )
+                                }
+                                title={`Discard edits in ${f.path}`}
+                                aria-label={`Discard ${f.path}`}
+                                className="rounded p-1 text-[var(--gh-subtle)] opacity-0 hover:text-red-400 group-hover:opacity-100"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)]">
+                {selectedConflict && (
+                  <div className="flex items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-200">
+                    <span>
+                      Conflicted file: <strong>{selectedConflict.path}</strong>
+                      {conflictMarkerCount > 0
+                        ? ` (${conflictMarkerCount} conflict block${conflictMarkerCount === 1 ? '' : 's'})`
+                        : ''}
+                    </span>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() =>
-                          runAction(`Discarded changes in ${f.path}`, () =>
-                            api.localDiscardFile(activeRepo.path, f.path),
+                          runAction(`Resolved ${selectedConflict.path} (ours)`, () =>
+                            api.localResolveConflict(
+                              activeRepo.path,
+                              selectedConflict.path,
+                              'ours',
+                            ),
                           )
                         }
-                        title={`Discard edits in ${f.path}`}
-                        aria-label={`Discard ${f.path}`}
-                        className="ml-1 rounded p-1 text-[var(--gh-subtle)] opacity-0 hover:text-red-400 group-hover:opacity-100"
+                        className="rounded border border-red-400/40 bg-[var(--gh-surface)] px-2 py-1 text-[11px] hover:bg-red-500/20"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        Accept Ours
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(`Resolved ${selectedConflict.path} (theirs)`, () =>
+                            api.localResolveConflict(
+                              activeRepo.path,
+                              selectedConflict.path,
+                              'theirs',
+                            ),
+                          )
+                        }
+                        className="rounded border border-red-400/40 bg-[var(--gh-surface)] px-2 py-1 text-[11px] hover:bg-red-500/20"
+                      >
+                        Accept Theirs
                       </button>
                     </div>
-                  ))}
+                  </div>
+                )}
+                <div className="flex-1 overflow-auto p-4">
+                  {renderDiffLines(
+                    diffText,
+                    'Select a modified file to inspect what changed line by line.',
+                  )}
                 </div>
-              )}
+              </div>
             </div>
+          )}
 
-            <div className="flex-1 overflow-auto bg-[var(--gh-canvas)] p-4">
-              <pre className="font-mono text-xs leading-relaxed">
-                {(diffText || 'Select a modified file to inspect what changed line by line.')
-                  .split('\n')
-                  .map((line, idx) => {
-                    const cls =
-                      line.startsWith('+') && !line.startsWith('+++')
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : line.startsWith('-') && !line.startsWith('---')
-                          ? 'bg-red-500/15 text-red-300'
-                          : line.startsWith('@@')
-                            ? 'text-[var(--gh-accent)] font-semibold'
-                            : 'text-[var(--gh-muted)]';
+          {/* Tab 2: Local Commit History & Cherry-Pick */}
+          {workshopTab === 'history' && (
+            <div className="flex flex-1 overflow-hidden">
+              <div className="w-96 shrink-0 space-y-1 overflow-y-auto border-r border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">
+                {commits.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-[var(--gh-subtle)]">
+                    No commits yet in this repository.
+                  </div>
+                ) : (
+                  commits.map((c) => {
+                    const active = selectedCommitSha === c.sha;
                     return (
-                      <div key={idx} className={`px-2 ${cls}`}>
-                        {line || ' '}
+                      <div
+                        key={c.sha}
+                        className={`rounded-lg border p-2.5 text-xs transition ${
+                          active
+                            ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)]'
+                            : 'border-transparent hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCommitSha(c.sha)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {c.is_merge ? (
+                                <GitMerge className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              ) : (
+                                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--gh-accent)]" />
+                              )}
+                              <span className="truncate font-semibold text-[var(--gh-text)]">
+                                {c.summary}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--gh-subtle)]">
+                              <span className="font-mono text-[var(--gh-muted)]">
+                                {c.short_sha}
+                              </span>
+                              <span>· {c.author}</span>
+                              <span>· {c.relative_time}</span>
+                            </div>
+                            {c.refs.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {c.refs.map((r) => (
+                                  <span
+                                    key={r}
+                                    className="rounded border border-[var(--gh-accent-border)] bg-[var(--gh-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gh-accent)]"
+                                  >
+                                    {r}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction(`Cherry-picked ${c.short_sha}`, () =>
+                                api.localCherryPick(activeRepo.path, c.sha),
+                              )
+                            }
+                            title={`Cherry-pick ${c.short_sha} onto ${activeRepo.branch}`}
+                            className="shrink-0 rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2 py-1 text-[10px] font-medium text-[var(--gh-muted)] hover:border-[var(--gh-accent-border)] hover:text-[var(--gh-text)] disabled:opacity-40"
+                          >
+                            Cherry-Pick
+                          </button>
+                        </div>
                       </div>
                     );
-                  })}
-              </pre>
+                  })
+                )}
+              </div>
+
+              <div className="flex-1 overflow-auto bg-[var(--gh-canvas)] p-4">
+                {renderDiffLines(commitDiffText, 'Select a commit to inspect its diff.')}
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* Tab 3: Stash Manager */}
+          {workshopTab === 'stashes' && (
+            <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)] p-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runAction('Stashed working changes!', async () => {
+                    await api.localCreateStash(
+                      activeRepo.path,
+                      stashMessage,
+                      stashIncludeUntracked,
+                    );
+                    setStashMessage('');
+                  });
+                }}
+                className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3"
+              >
+                <input
+                  type="text"
+                  value={stashMessage}
+                  onChange={(e) => setStashMessage(e.target.value)}
+                  placeholder="Optional stash note (e.g. WIP auth refactor)…"
+                  className="min-w-56 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-1.5 text-xs text-[var(--gh-text)]"
+                />
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--gh-muted)] select-none">
+                  <input
+                    type="checkbox"
+                    checked={stashIncludeUntracked}
+                    onChange={(e) => setStashIncludeUntracked(e.target.checked)}
+                    className="accent-[var(--gh-accent)]"
+                  />
+                  <span>Include untracked</span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy || activeRepo.changed_files.length === 0}
+                  className="flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-40"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>Stash Changes</span>
+                </button>
+              </form>
+
+              <div className="flex-1 space-y-2 overflow-y-auto">
+                {stashes.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gh-border)] py-14 text-xs text-[var(--gh-subtle)]">
+                    <Archive className="mb-2 h-6 w-6 opacity-50" />
+                    <span>No stashes saved for {activeRepo.name}.</span>
+                  </div>
+                ) : (
+                  stashes.map((s) => (
+                    <div
+                      key={s.stash_ref}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-[var(--gh-accent-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--gh-accent)]">
+                            {s.stash_ref}
+                          </span>
+                          <span className="truncate font-semibold text-[var(--gh-text)]">
+                            {s.message}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--gh-subtle)]">
+                          Saved {s.relative_time}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            runAction(`Applied ${s.stash_ref}`, () =>
+                              api.localApplyStash(activeRepo.path, s.stash_ref),
+                            )
+                          }
+                          className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-xs text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-40"
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            runAction(`Popped ${s.stash_ref}`, () =>
+                              api.localPopStash(activeRepo.path, s.stash_ref),
+                            )
+                          }
+                          className="rounded border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--gh-accent)] hover:brightness-110 disabled:opacity-40"
+                        >
+                          Pop
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            runAction(`Dropped ${s.stash_ref}`, () =>
+                              api.localDropStash(activeRepo.path, s.stash_ref),
+                            )
+                          }
+                          className="rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/20 disabled:opacity-40"
+                        >
+                          Drop
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

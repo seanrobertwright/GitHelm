@@ -1,4 +1,4 @@
-use crate::models::LocalRepoStatus;
+use crate::models::{LocalCommitItem, LocalRepoStatus, LocalStashEntry};
 use crate::{local_git, AppState};
 use tauri::State;
 
@@ -79,4 +79,89 @@ pub async fn local_clone_repo(clone_url: String, parent_dir: String) -> Result<S
 #[tauri::command]
 pub async fn local_open_in_tool(repo_path: String, tool: String) -> Result<(), String> {
     local_git::open_in_external_tool(&repo_path, &tool).await
+}
+
+#[tauri::command]
+pub async fn local_stage_file(repo_path: String, file_path: String) -> Result<String, String> {
+    local_git::stage_file(&repo_path, &file_path).await
+}
+
+#[tauri::command]
+pub async fn local_unstage_file(repo_path: String, file_path: String) -> Result<String, String> {
+    local_git::unstage_file(&repo_path, &file_path).await
+}
+
+#[tauri::command]
+pub async fn local_stage_all(repo_path: String) -> Result<String, String> {
+    local_git::stage_all(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_unstage_all(repo_path: String) -> Result<String, String> {
+    local_git::unstage_all(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_commit_staged(
+    repo_path: String,
+    summary: String,
+    amend: bool,
+) -> Result<String, String> {
+    local_git::commit_staged(&repo_path, &summary, amend).await
+}
+
+#[tauri::command]
+pub async fn local_list_stashes(repo_path: String) -> Result<Vec<LocalStashEntry>, String> {
+    local_git::list_stashes(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_create_stash(
+    repo_path: String,
+    message: String,
+    include_untracked: bool,
+) -> Result<String, String> {
+    local_git::create_stash(&repo_path, &message, include_untracked).await
+}
+
+#[tauri::command]
+pub async fn local_apply_stash(repo_path: String, stash_ref: String) -> Result<String, String> {
+    local_git::apply_stash(&repo_path, &stash_ref).await
+}
+
+#[tauri::command]
+pub async fn local_pop_stash(repo_path: String, stash_ref: String) -> Result<String, String> {
+    local_git::pop_stash(&repo_path, &stash_ref).await
+}
+
+#[tauri::command]
+pub async fn local_drop_stash(repo_path: String, stash_ref: String) -> Result<String, String> {
+    local_git::drop_stash(&repo_path, &stash_ref).await
+}
+
+#[tauri::command]
+pub async fn local_list_commits(
+    repo_path: String,
+    limit: Option<u64>,
+) -> Result<Vec<LocalCommitItem>, String> {
+    local_git::list_local_commits(&repo_path, limit.unwrap_or(40)).await
+}
+
+#[tauri::command]
+pub async fn local_get_commit_diff(repo_path: String, sha: String) -> Result<String, String> {
+    local_git::get_local_commit_diff(&repo_path, &sha).await
+}
+
+#[tauri::command]
+pub async fn local_cherry_pick(repo_path: String, sha: String) -> Result<String, String> {
+    local_git::cherry_pick_commit(&repo_path, &sha).await
+}
+
+#[tauri::command]
+pub async fn local_resolve_conflict(
+    repo_path: String,
+    file_path: String,
+    strategy: String,
+) -> Result<String, String> {
+    local_git::resolve_conflict(&repo_path, &file_path, &strategy).await
 }

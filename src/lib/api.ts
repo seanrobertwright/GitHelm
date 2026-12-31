@@ -20,7 +20,9 @@ import type {
   GitItDocument,
   GitItHit,
   IssueItem,
+  LocalCommitItem,
   LocalRepoStatus,
+  LocalStashEntry,
   MilestoneInfo,
   NotificationItem,
   PrBundle,
@@ -287,6 +289,35 @@ export const api = {
     call<string>('local_clone_repo', { cloneUrl, parentDir }),
   localOpenInTool: (repoPath: string, tool: string) =>
     call<void>('local_open_in_tool', { repoPath, tool }),
+  localStageFile: (repoPath: string, filePath: string) =>
+    call<string>('local_stage_file', { repoPath, filePath }),
+  localUnstageFile: (repoPath: string, filePath: string) =>
+    call<string>('local_unstage_file', { repoPath, filePath }),
+  localStageAll: (repoPath: string) => call<string>('local_stage_all', { repoPath }),
+  localUnstageAll: (repoPath: string) => call<string>('local_unstage_all', { repoPath }),
+  localCommitStaged: (repoPath: string, summary: string, amend = false) =>
+    call<string>('local_commit_staged', { repoPath, summary, amend }),
+  localListStashes: (repoPath: string) =>
+    call<LocalStashEntry[]>('local_list_stashes', { repoPath }),
+  localCreateStash: (repoPath: string, message: string, includeUntracked = true) =>
+    call<string>('local_create_stash', { repoPath, message, includeUntracked }),
+  localApplyStash: (repoPath: string, stashRef: string) =>
+    call<string>('local_apply_stash', { repoPath, stashRef }),
+  localPopStash: (repoPath: string, stashRef: string) =>
+    call<string>('local_pop_stash', { repoPath, stashRef }),
+  localDropStash: (repoPath: string, stashRef: string) =>
+    call<string>('local_drop_stash', { repoPath, stashRef }),
+  localListCommits: (repoPath: string, limit = 40) =>
+    call<LocalCommitItem[]>('local_list_commits', { repoPath, limit }),
+  localGetCommitDiff: (repoPath: string, sha: string) =>
+    call<string>('local_get_commit_diff', { repoPath, sha }),
+  localCherryPick: (repoPath: string, sha: string) =>
+    call<string>('local_cherry_pick', { repoPath, sha }),
+  localResolveConflict: (
+    repoPath: string,
+    filePath: string,
+    strategy: 'ours' | 'theirs' | 'mark_resolved',
+  ) => call<string>('local_resolve_conflict', { repoPath, filePath, strategy }),
 
   bloodSearch: async (
     query: string,

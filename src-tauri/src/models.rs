@@ -578,3 +578,21 @@ pub struct RepoInsightsBundle {
     pub contributors: Vec<ContributorItem>,
     pub weekly_commits: Vec<u64>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalStashEntry {
+    pub stash_ref: String,
+    pub message: String,
+    pub relative_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalCommitItem {
+    pub sha: String,
+    pub short_sha: String,
+    pub summary: String,
+    pub author: String,
+    pub relative_time: String,
+    pub refs: Vec<String>,
+    pub is_merge: bool,
+}

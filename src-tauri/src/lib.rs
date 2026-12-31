@@ -387,6 +387,20 @@ pub fn run() {
             commands::local_git::local_discard_file,
             commands::local_git::local_clone_repo,
             commands::local_git::local_open_in_tool,
+            commands::local_git::local_stage_file,
+            commands::local_git::local_unstage_file,
+            commands::local_git::local_stage_all,
+            commands::local_git::local_unstage_all,
+            commands::local_git::local_commit_staged,
+            commands::local_git::local_list_stashes,
+            commands::local_git::local_create_stash,
+            commands::local_git::local_apply_stash,
+            commands::local_git::local_pop_stash,
+            commands::local_git::local_drop_stash,
+            commands::local_git::local_list_commits,
+            commands::local_git::local_get_commit_diff,
+            commands::local_git::local_cherry_pick,
+            commands::local_git::local_resolve_conflict,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::list_ai_providers,
             commands::engine_ai::ask_githelm_ai,
@@ -515,5 +529,32 @@ mod tests {
             github::format_user_event_summary("ReleaseEvent", &rel),
             "Published release v0.2.0"
         );
+    }
+
+    #[test]
+    fn parses_stashes_commit_log_and_merge_conflicts() {
+        let stash_raw = "stash@{0}\x1fWIP on main: add staging\x1f2 hours ago\nstash@{1}\x1fOn feat: temp css\x1f3 days ago\n";
+        let stashes = local_git::parse_stash_list(stash_raw);
+        assert_eq!(stashes.len(), 2);
+        assert_eq!(stashes[0].stash_ref, "stash@{0}");
+        assert_eq!(stashes[0].message, "WIP on main: add staging");
+        assert_eq!(stashes[1].relative_time, "3 days ago");
+
+        let log_raw = "abcdef123456\x1fabcdef1\x1fMerge branch 'feat'\x1fSean\x1f5 minutes ago\x1fHEAD -> main, origin/main\x1f111111 222222\n999999888888\x1f9999998\x1ffeat: power tools\x1fSean\x1f1 hour ago\x1f\x1f111111\n";
+        let commits = local_git::parse_local_commit_log(log_raw);
+        assert_eq!(commits.len(), 2);
+        assert!(commits[0].is_merge);
+        assert_eq!(commits[0].refs, vec!["HEAD -> main", "origin/main"]);
+        assert!(!commits[1].is_merge);
+        assert!(commits[1].refs.is_empty());
+
+        let conflict_porcelain = "## main...origin/main\nUU src/App.tsx\nAA README.md\nM  src/lib/api.ts\n";
+        let (_, _, files) = local_git::parse_porcelain_status(conflict_porcelain);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].status, "Conflicted");
+        assert!(!files[0].staged);
+        assert_eq!(files[1].status, "Conflicted");
+        assert_eq!(files[2].status, "Modified");
+        assert!(files[2].staged);
     }
 }
