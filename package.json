@@ -1,7 +1,7 @@
 {
   "name": "githelm",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cross-platform crimson-dark desktop command deck for GitHub, powered by Tauri v2 + Blood",
   "type": "module",
   "scripts": {

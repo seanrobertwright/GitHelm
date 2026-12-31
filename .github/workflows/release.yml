@@ -71,4 +71,4 @@ jobs:
           releaseBody: "Cross-platform desktop command deck for GitHub (Windows, macOS, Linux)."
           releaseDraft: true
           prerelease: false
-          args: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '--config {"bundle":{"createUpdaterArtifacts":true}}' || '' }}
+          args: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
