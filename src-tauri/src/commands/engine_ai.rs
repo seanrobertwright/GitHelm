@@ -72,10 +72,17 @@ pub async fn send_desktop_toast(
 
 #[tauri::command]
 pub async fn check_for_updates(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<updater::UpdateCheckResult, String> {
     let tok = state.active_token();
-    updater::check_latest_release(tok.as_deref()).await
+    let in_app_ready = updater::app_has_updater_pubkey(&app);
+    updater::check_latest_release(tok.as_deref(), in_app_ready).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<updater::InstallUpdateResult, String> {
+    updater::install_in_app_update(&app).await
 }
 
 #[tauri::command]
