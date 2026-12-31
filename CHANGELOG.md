@@ -2,6 +2,17 @@
 
 All notable changes to **GitHelm** are documented in this file.
 
+## [0.2.0] — 2026-12-31
+
+### Added
+- **Wave 6 — Local Git Power Tools:** Granular file staging (`Stage` / `Unstage` individual files or all), staged-only commits & **Amend Last Commit**, a dedicated **Stash Manager** (`Push`, `Apply`, `Pop`, `Drop`), a **Local Commit History** tab with branch/tag badges, merge indicators, full patch previews & 1-click **Cherry-Pick**, and an in-app **Merge Conflict Detector & Resolver** (`Keep Ours`, `Keep Theirs`, `Mark Resolved`).
+- **Signed In-App Auto-Updater (`tauri-plugin-updater`):** 1-click **Install & Restart** in Settings and Footer with live download progress bar, automatic signed `.sig` + `latest.json` release artifact generation, and safe browser fallback on unsigned dev builds.
+
+### Changed & Hardened
+- **Modular Rust Command Architecture:** Split `src-tauri/src/lib.rs` into domain command modules under `src-tauri/src/commands/`.
+- **Strict Content Security Policy:** Enforced a production CSP in `src-tauri/tauri.conf.json` (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`).
+- **Expanded Test Coverage:** Grew Vitest frontend suite to 14 tests and added Rust unit tests for stash/log/conflict parsing and updater helpers.
+
 ## [0.1.0] — 2026-12-30
 
 ### Added

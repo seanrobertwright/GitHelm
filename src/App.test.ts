@@ -152,6 +152,7 @@ describe('Tauri security & updater configuration', () => {
     expect(endpoints).toContain(
       'https://github.com/seanrobertwright/GitHelm/releases/latest/download/latest.json',
     );
+    expect(tauriConf.plugins?.updater?.pubkey?.trim().length).toBeGreaterThan(20);
   });
 });
 
