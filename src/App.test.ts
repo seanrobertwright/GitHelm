@@ -8,6 +8,7 @@ import { resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
 import {
   findFirstErrorLineIndex,
+  formatBytes,
   isErrorLogLine,
   parseActionsUrlIds,
   parseAnsiSegments,
@@ -234,5 +235,19 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
       runId: undefined,
       jobId: undefined,
     });
+  });
+
+  it('formats artifact byte sizes cleanly and guards Tauri-only workflow controls in browser mode', async () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(840)).toBe('840 B');
+    expect(formatBytes(2048)).toBe('2.0 KB');
+    expect(formatBytes(15 * 1024 * 1024)).toBe('15.0 MB');
+
+    await expect(api.cancelWorkflowRun('owner', 'repo', 123)).rejects.toThrow(
+      'Tauri runtime required for cancel_actions_workflow',
+    );
+    await expect(api.dispatchWorkflow('owner', 'repo', 1, 'main', {})).rejects.toThrow(
+      'Tauri runtime required for dispatch_actions_workflow',
+    );
   });
 });

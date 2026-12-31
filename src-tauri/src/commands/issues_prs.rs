@@ -1,6 +1,7 @@
 use crate::models::{
     CommentItem, DiscussionComment, DiscussionItem, DiscussionsBundle, IssueItem, LabelInfo,
-    MilestoneInfo, NotificationItem, WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem,
+    MilestoneInfo, NotificationItem, WorkflowArtifactItem, WorkflowDefinitionItem,
+    WorkflowDispatchSchema, WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem,
 };
 use crate::{blood_engine, AppState};
 use tauri::State;
@@ -522,6 +523,121 @@ pub async fn get_actions_job_logs(
     state
         .github
         .get_workflow_job_logs(&owner, &repo, job_id, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn list_repo_workflows(
+    owner: String,
+    repo: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkflowDefinitionItem>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_repo_workflows(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn get_workflow_dispatch_inputs(
+    owner: String,
+    repo: String,
+    workflow_path: String,
+    git_ref: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<WorkflowDispatchSchema, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .get_workflow_dispatch_schema(
+            &owner,
+            &repo,
+            &workflow_path,
+            git_ref.as_deref(),
+            tok.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn dispatch_actions_workflow(
+    owner: String,
+    repo: String,
+    workflow_id: u64,
+    git_ref: String,
+    inputs: std::collections::HashMap<String, String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to trigger manual workflow runs.".to_string())?;
+    state
+        .github
+        .dispatch_workflow(&owner, &repo, workflow_id, &git_ref, inputs, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_actions_workflow(
+    owner: String,
+    repo: String,
+    run_id: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to cancel workflow runs.".to_string())?;
+    state
+        .github
+        .cancel_workflow_run(&owner, &repo, run_id, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn rerun_actions_failed_jobs(
+    owner: String,
+    repo: String,
+    run_id: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to re-run failed jobs.".to_string())?;
+    state
+        .github
+        .rerun_failed_jobs(&owner, &repo, run_id, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_actions_artifacts(
+    owner: String,
+    repo: String,
+    run_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkflowArtifactItem>, String> {
+    let tok = state.active_token();
+    state
+        .github
+        .list_run_artifacts(&owner, &repo, run_id, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn download_actions_artifact(
+    owner: String,
+    repo: String,
+    artifact_id: u64,
+    artifact_name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to download workflow artifacts.".to_string())?;
+    state
+        .github
+        .download_run_artifact(&owner, &repo, artifact_id, &artifact_name, &tok)
         .await
 }
 

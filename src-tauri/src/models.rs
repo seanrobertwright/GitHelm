@@ -275,6 +275,41 @@ pub struct WorkflowJobLogResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowDefinitionItem {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub state: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowDispatchInput {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
+    pub input_type: String,
+    pub default_value: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowDispatchSchema {
+    pub supports_dispatch: bool,
+    pub inputs: Vec<WorkflowDispatchInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowArtifactItem {
+    pub id: u64,
+    pub name: String,
+    pub size_in_bytes: u64,
+    pub expired: bool,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowRunItem {
     pub id: u64,
     pub name: String,

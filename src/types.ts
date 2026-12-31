@@ -413,6 +413,37 @@ export interface WorkflowJobLogResponse {
   error_excerpt: string;
 }
 
+export interface WorkflowDefinitionItem {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+  html_url: string;
+}
+
+export interface WorkflowDispatchInput {
+  name: string;
+  description: string;
+  required: boolean;
+  input_type: string;
+  default_value: string;
+  options: string[];
+}
+
+export interface WorkflowDispatchSchema {
+  supports_dispatch: boolean;
+  inputs: WorkflowDispatchInput[];
+}
+
+export interface WorkflowArtifactItem {
+  id: number;
+  name: string;
+  size_in_bytes: number;
+  expired: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
 export interface WorkflowRunItem {
   id: number;
   name: string;

@@ -371,6 +371,13 @@ pub fn run() {
             commands::issues_prs::get_actions_jobs,
             commands::issues_prs::get_actions_job_logs,
             commands::issues_prs::rerun_actions_workflow,
+            commands::issues_prs::list_repo_workflows,
+            commands::issues_prs::get_workflow_dispatch_inputs,
+            commands::issues_prs::dispatch_actions_workflow,
+            commands::issues_prs::cancel_actions_workflow,
+            commands::issues_prs::rerun_actions_failed_jobs,
+            commands::issues_prs::list_actions_artifacts,
+            commands::issues_prs::download_actions_artifact,
             commands::issues_prs::get_inbox_notifications,
             commands::issues_prs::archive_notification,
             commands::repos::get_repo_releases,
@@ -621,5 +628,60 @@ mod tests {
         assert!(truncated);
         assert!(capped.starts_with("[... earlier log lines truncated"));
         assert!(capped.ends_with("0123456789\n"));
+    }
+
+    #[test]
+    fn parses_workflow_dispatch_yaml_inputs_and_sanitizes_artifact_names() {
+        let yaml = r#"
+name: Release Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target deployment environment'
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - production
+      dry_run:
+        description: "Skip publishing artifacts"
+        required: false
+        type: boolean
+        default: "true"
+      tag:
+        description: Release tag
+        required: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"#;
+        let schema = github::parse_workflow_dispatch_inputs(yaml);
+        assert!(schema.supports_dispatch);
+        assert_eq!(schema.inputs.len(), 3);
+        assert_eq!(schema.inputs[0].name, "environment");
+        assert_eq!(schema.inputs[0].input_type, "choice");
+        assert!(schema.inputs[0].required);
+        assert_eq!(schema.inputs[0].default_value, "staging");
+        assert_eq!(schema.inputs[0].options, vec!["staging", "production"]);
+        assert_eq!(schema.inputs[1].name, "dry_run");
+        assert_eq!(schema.inputs[1].input_type, "boolean");
+        assert_eq!(schema.inputs[1].default_value, "true");
+        assert_eq!(schema.inputs[2].name, "tag");
+        assert_eq!(schema.inputs[2].input_type, "string");
+
+        let no_dispatch = "name: CI\non:\n  push:\n    branches: [main]\n";
+        let schema2 = github::parse_workflow_dispatch_inputs(no_dispatch);
+        assert!(!schema2.supports_dispatch);
+        assert!(schema2.inputs.is_empty());
+
+        assert_eq!(
+            github::sanitize_artifact_filename("githelm/win-x64 (setup).msi"),
+            "githelm_win-x64__setup_.msi"
+        );
+        assert_eq!(github::sanitize_artifact_filename("..."), "artifact");
     }
 }

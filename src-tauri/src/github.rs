@@ -4,8 +4,9 @@ use crate::models::{
     FileEntry, GistItem, IssueItem, LabelInfo, LanguageShare, MilestoneInfo, NotificationItem,
     PrDetail, PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem,
     RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserEventItem, UserProfile,
-    UserProfileBundle, WikiPage, WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem,
-    WorkflowStepItem,
+    UserProfileBundle, WikiPage, WorkflowArtifactItem, WorkflowDefinitionItem,
+    WorkflowDispatchInput, WorkflowDispatchSchema, WorkflowJobItem, WorkflowJobLogResponse,
+    WorkflowRunItem, WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Method, Response};
@@ -996,6 +997,187 @@ impl GitHubApi {
             first_error_line,
             error_excerpt,
         })
+    }
+
+    pub async fn list_repo_workflows(
+        &self,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<WorkflowDefinitionItem>, String> {
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/actions/workflows?per_page=50"),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val["workflows"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|v| WorkflowDefinitionItem {
+                        id: v["id"].as_u64().unwrap_or(0),
+                        name: str_field(v, "name"),
+                        path: str_field(v, "path"),
+                        state: str_field(v, "state"),
+                        html_url: str_field(v, "html_url"),
+                    })
+                    .filter(|w| !w.path.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn get_workflow_dispatch_schema(
+        &self,
+        owner: &str,
+        repo: &str,
+        workflow_path: &str,
+        git_ref: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<WorkflowDispatchSchema, String> {
+        let file = self
+            .get_cloud_file(owner, repo, workflow_path, git_ref, token)
+            .await?;
+        Ok(parse_workflow_dispatch_inputs(&file.content))
+    }
+
+    pub async fn dispatch_workflow(
+        &self,
+        owner: &str,
+        repo: &str,
+        workflow_id: u64,
+        git_ref: &str,
+        inputs: std::collections::HashMap<String, String>,
+        token: &str,
+    ) -> Result<(), String> {
+        let payload = if inputs.is_empty() {
+            serde_json::json!({ "ref": git_ref })
+        } else {
+            serde_json::json!({ "ref": git_ref, "inputs": inputs })
+        };
+        self.request_json(
+            Method::POST,
+            &format!("/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches"),
+            Some(token),
+            Some(payload),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn cancel_workflow_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::POST,
+            &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/cancel"),
+            Some(token),
+            Some(serde_json::json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn rerun_failed_jobs(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::POST,
+            &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs"),
+            Some(token),
+            Some(serde_json::json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_run_artifacts(
+        &self,
+        owner: &str,
+        repo: &str,
+        run_id: u64,
+        token: Option<&str>,
+    ) -> Result<Vec<WorkflowArtifactItem>, String> {
+        let val = self
+            .request_json(
+                Method::GET,
+                &format!("/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts?per_page=50"),
+                token,
+                None,
+            )
+            .await?;
+        Ok(val["artifacts"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|v| WorkflowArtifactItem {
+                        id: v["id"].as_u64().unwrap_or(0),
+                        name: str_field(v, "name"),
+                        size_in_bytes: v["size_in_bytes"].as_u64().unwrap_or(0),
+                        expired: v["expired"].as_bool().unwrap_or(false),
+                        created_at: str_field(v, "created_at"),
+                        expires_at: str_field(v, "expires_at"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn download_run_artifact(
+        &self,
+        owner: &str,
+        repo: &str,
+        artifact_id: u64,
+        artifact_name: &str,
+        token: &str,
+    ) -> Result<String, String> {
+        let url = format!(
+            "https://api.github.com/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip"
+        );
+        let res = self
+            .client
+            .request(Method::GET, &url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .map_err(|e| format!("Network error downloading artifact: {e}"))?;
+        self.record_headers(&res);
+        let status = res.status();
+        if !status.is_success() {
+            let text = res.text().await.unwrap_or_default();
+            return Err(format!(
+                "GitHub Artifact Download HTTP {}: {}",
+                status.as_u16(),
+                text
+            ));
+        }
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading artifact bytes: {e}"))?;
+
+        let target_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let filename = format!("{}-{artifact_id}.zip", sanitize_artifact_filename(artifact_name));
+        let dest = target_dir.join(filename);
+        tokio::fs::write(&dest, &bytes)
+            .await
+            .map_err(|e| format!("Failed saving artifact to {}: {e}", dest.display()))?;
+        Ok(dest.to_string_lossy().to_string())
     }
 
     pub async fn list_notifications(&self, token: &str) -> Result<Vec<NotificationItem>, String> {
@@ -2342,6 +2524,158 @@ pub fn extract_failing_log_excerpt(raw_log: &str, max_lines: usize) -> (Option<u
 
     let excerpt = stripped[start..end].join("\n");
     (first_err_idx.map(|i| i + 1), excerpt)
+}
+
+pub fn sanitize_artifact_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "artifact".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unquote_yaml_value(raw: &str) -> String {
+    let s = raw.trim();
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        s[1..s.len() - 1].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn parse_workflow_dispatch_inputs(yaml_content: &str) -> WorkflowDispatchSchema {
+    let lines: Vec<&str> = yaml_content.lines().collect();
+    let mut dispatch_indent: Option<usize> = None;
+    let mut dispatch_line_idx: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if trimmed == "workflow_dispatch:"
+            || trimmed.starts_with("workflow_dispatch:")
+            || trimmed == "- workflow_dispatch"
+            || (trimmed.starts_with("on:") && trimmed.contains("workflow_dispatch"))
+        {
+            dispatch_indent = Some(indent);
+            dispatch_line_idx = Some(idx);
+            break;
+        }
+    }
+
+    let (Some(wd_indent), Some(start_idx)) = (dispatch_indent, dispatch_line_idx) else {
+        return WorkflowDispatchSchema {
+            supports_dispatch: false,
+            inputs: Vec::new(),
+        };
+    };
+
+    let mut inputs: Vec<WorkflowDispatchInput> = Vec::new();
+    let mut inputs_indent: Option<usize> = None;
+    let mut current_input_indent: Option<usize> = None;
+    let mut current: Option<WorkflowDispatchInput> = None;
+    let mut in_options = false;
+    let mut options_indent: usize = 0;
+
+    for line in lines.iter().skip(start_idx + 1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent <= wd_indent {
+            break;
+        }
+
+        if inputs_indent.is_none() {
+            if trimmed == "inputs:" {
+                inputs_indent = Some(indent);
+            }
+            continue;
+        }
+
+        let inp_ind = inputs_indent.unwrap();
+        if indent <= inp_ind {
+            break;
+        }
+
+        if in_options && indent > options_indent && trimmed.starts_with('-') {
+            let opt = unquote_yaml_value(trimmed.trim_start_matches('-'));
+            if !opt.is_empty() {
+                if let Some(ref mut cur) = current {
+                    cur.options.push(opt);
+                }
+            }
+            continue;
+        } else if in_options && indent <= options_indent {
+            in_options = false;
+        }
+
+        if current_input_indent.is_none() || Some(indent) == current_input_indent {
+            if let Some(key) = trimmed.strip_suffix(':') {
+                if let Some(prev) = current.take() {
+                    inputs.push(prev);
+                }
+                current_input_indent = Some(indent);
+                in_options = false;
+                current = Some(WorkflowDispatchInput {
+                    name: key.trim().to_string(),
+                    description: String::new(),
+                    required: false,
+                    input_type: "string".to_string(),
+                    default_value: String::new(),
+                    options: Vec::new(),
+                });
+                continue;
+            }
+        }
+
+        if let Some(ref mut cur) = current {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim();
+                let val = unquote_yaml_value(v);
+                match key {
+                    "description" => cur.description = val,
+                    "required" => cur.required = val.eq_ignore_ascii_case("true"),
+                    "type" => {
+                        if !val.is_empty() {
+                            cur.input_type = val;
+                        }
+                    }
+                    "default" => cur.default_value = val,
+                    "options" => {
+                        in_options = true;
+                        options_indent = indent;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(last) = current.take() {
+        inputs.push(last);
+    }
+
+    WorkflowDispatchSchema {
+        supports_dispatch: true,
+        inputs,
+    }
 }
 
 fn urlencoding_simple(input: &str) -> String {
