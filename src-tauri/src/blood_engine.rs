@@ -1,4 +1,7 @@
-use crate::models::{DiffStatsReport, SearchCandidate, SearchHit, SearchResponse};
+use crate::models::{
+    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, SearchCandidate, SearchHit,
+    SearchResponse,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -27,6 +30,15 @@ struct BloodSearchRequest<'a> {
     pub query: &'a str,
     pub limit: u64,
     pub items: &'a [SearchCandidate],
+}
+
+#[derive(Debug, Serialize)]
+struct BloodCodeGrepRequest<'a> {
+    pub query: &'a str,
+    pub roots: &'a [String],
+    pub case_sensitive: bool,
+    pub limit: u64,
+    pub max_depth: u64,
 }
 
 pub fn locate_blood_engine_binary() -> Option<PathBuf> {
@@ -301,4 +313,264 @@ fn fallback_scan_roots(roots: &[String]) -> Vec<BloodDiscoveredRepo> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+pub async fn run_local_code_search(
+    query: &str,
+    roots: &[String],
+    case_sensitive: bool,
+    limit: u64,
+) -> (LocalCodeSearchResponse, f64) {
+    let started = Instant::now();
+    if query.trim().is_empty() || roots.is_empty() {
+        return (
+            LocalCodeSearchResponse {
+                ok: true,
+                engine: if locate_blood_engine_binary().is_some() {
+                    "blood-0.0.26".to_string()
+                } else {
+                    "rust-fallback".to_string()
+                },
+                files_scanned: 0,
+                matches: Vec::new(),
+                elapsed_ms: 0.0,
+            },
+            0.0,
+        );
+    }
+
+    if let Some(bin) = locate_blood_engine_binary() {
+        if let Ok(mut res) =
+            invoke_blood_code_grep(&bin, query, roots, case_sensitive, limit).await
+        {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            res.elapsed_ms = ms;
+            return (res, ms);
+        }
+    }
+
+    let mut res = fallback_rust_local_code_search(query, roots, case_sensitive, limit, 6);
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    res.elapsed_ms = ms;
+    (res, ms)
+}
+
+async fn invoke_blood_code_grep(
+    bin: &Path,
+    query: &str,
+    roots: &[String],
+    case_sensitive: bool,
+    limit: u64,
+) -> Result<LocalCodeSearchResponse, String> {
+    let payload = serde_json::to_vec(&BloodCodeGrepRequest {
+        query,
+        roots,
+        case_sensitive,
+        limit,
+        max_depth: 6,
+    })
+    .map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(bin);
+    cmd.arg("grep")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&payload)
+            .await
+            .map_err(|e| e.to_string())?;
+        drop(stdin);
+    }
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("blood grep exited non-zero".to_string());
+    }
+    serde_json::from_slice::<LocalCodeSearchResponse>(&out.stdout).map_err(|e| e.to_string())
+}
+
+fn fallback_skip_dir(name: &str) -> bool {
+    name.is_empty()
+        || name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules"
+                | "target"
+                | "dist"
+                | "build"
+                | "bin"
+                | "obj"
+                | "vendor"
+                | "__pycache__"
+                | "binaries"
+                | "gen"
+                | "icons"
+        )
+}
+
+fn fallback_skip_file(name: &str) -> bool {
+    let lo = name.to_ascii_lowercase();
+    [
+        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".zip", ".tar", ".gz", ".exe",
+        ".dll", ".so", ".dylib", ".wasm", ".o", ".a", ".lock", ".map", ".min.js", ".min.css",
+    ]
+    .iter()
+    .any(|ext| lo.ends_with(ext))
+        || lo == "pnpm-lock.yaml"
+        || lo == "package-lock.json"
+}
+
+pub fn fallback_rust_local_code_search(
+    query: &str,
+    roots: &[String],
+    case_sensitive: bool,
+    limit: u64,
+    max_depth: u64,
+) -> LocalCodeSearchResponse {
+    let cap = limit.max(1) as usize;
+    let needle = if case_sensitive {
+        query.trim().to_string()
+    } else {
+        query.trim().to_ascii_lowercase()
+    };
+    let mut hits = Vec::new();
+    let mut files_scanned = 0u64;
+
+    if needle.is_empty() {
+        return LocalCodeSearchResponse {
+            ok: true,
+            engine: "rust-fallback".to_string(),
+            files_scanned: 0,
+            matches: hits,
+            elapsed_ms: 0.0,
+        };
+    }
+
+    fn walk(
+        dir: &Path,
+        repo_name: &str,
+        repo_path: &Path,
+        needle: &str,
+        case_sensitive: bool,
+        depth: u64,
+        max_depth: u64,
+        cap: usize,
+        files_scanned: &mut u64,
+        hits: &mut Vec<LocalCodeSearchHit>,
+    ) {
+        if depth > max_depth || hits.len() >= cap {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if hits.len() >= cap {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if fallback_skip_dir(&name) {
+                    continue;
+                }
+                let (next_name, next_repo_path) = if depth == 0 && p.join(".git").join("HEAD").is_file() {
+                    (name.clone(), p.clone())
+                } else {
+                    (repo_name.to_string(), repo_path.to_path_buf())
+                };
+                walk(
+                    &p,
+                    &next_name,
+                    &next_repo_path,
+                    needle,
+                    case_sensitive,
+                    depth + 1,
+                    max_depth,
+                    cap,
+                    files_scanned,
+                    hits,
+                );
+            } else if p.is_file() {
+                if fallback_skip_file(&name) {
+                    continue;
+                }
+                let Ok(meta) = p.metadata() else { continue };
+                if meta.len() > 524_288 {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                *files_scanned += 1;
+                let rel = p
+                    .strip_prefix(repo_path)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let mut per_file = 0usize;
+                for (idx, line) in text.lines().enumerate() {
+                    if hits.len() >= cap || per_file >= 5 {
+                        break;
+                    }
+                    let matched = if case_sensitive {
+                        line.contains(needle)
+                    } else {
+                        line.to_ascii_lowercase().contains(needle)
+                    };
+                    if matched {
+                        let trimmed = line.trim();
+                        let snippet: String = trimmed.chars().take(180).collect();
+                        hits.push(LocalCodeSearchHit {
+                            repo_name: repo_name.to_string(),
+                            repo_path: repo_path.to_string_lossy().to_string(),
+                            rel_path: rel.clone(),
+                            line_number: (idx + 1) as u64,
+                            line_text: snippet,
+                        });
+                        per_file += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for root in roots {
+        if hits.len() >= cap {
+            break;
+        }
+        let rp = Path::new(root);
+        if !rp.is_dir() {
+            continue;
+        }
+        let rname = rp
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.clone());
+        walk(
+            rp,
+            &rname,
+            rp,
+            &needle,
+            case_sensitive,
+            0,
+            max_depth,
+            cap,
+            &mut files_scanned,
+            &mut hits,
+        );
+    }
+
+    LocalCodeSearchResponse {
+        ok: true,
+        engine: "rust-fallback".to_string(),
+        files_scanned,
+        matches: hits,
+        elapsed_ms: 0.0,
+    }
 }

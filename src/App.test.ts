@@ -122,6 +122,11 @@ describe('IPC browser-mode fallbacks', () => {
     expect(telemetry.blood_available).toBe(false);
     expect(telemetry.blood_version).toBe('Browser Preview');
     expect(telemetry.rate_limit.limit).toBeGreaterThan(0);
+
+    const localGrep = await api.bloodLocalCodeSearch('parse_githelm_deep_link');
+    expect(localGrep.ok).toBe(true);
+    expect(localGrep.engine).toBe('browser-fallback');
+    expect(localGrep.matches).toEqual([]);
   });
 
   it('rejects Tauri-only backend commands cleanly when running outside Tauri', async () => {

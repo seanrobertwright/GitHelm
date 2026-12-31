@@ -4,6 +4,7 @@ import {
   Archive,
   Check,
   Code2,
+  Cpu,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
@@ -16,12 +17,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Sparkles,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
+  LocalCodeSearchHit,
   LocalCommitItem,
   LocalFileChange,
   LocalRepoStatus,
@@ -60,7 +63,7 @@ export function countConflictMarkers(text: string): number {
   return count;
 }
 
-type WorkshopTab = 'changes' | 'history' | 'stashes';
+type WorkshopTab = 'changes' | 'history' | 'stashes' | 'search';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -93,6 +96,13 @@ export function LocalWorkshopView({
   const [commits, setCommits] = useState<LocalCommitItem[]>([]);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [commitDiffText, setCommitDiffText] = useState<string>('');
+  const [codeQuery, setCodeQuery] = useState('');
+  const [codeCaseSensitive, setCodeCaseSensitive] = useState(false);
+  const [codeHits, setCodeHits] = useState<LocalCodeSearchHit[]>([]);
+  const [codeMeta, setCodeMeta] = useState<{ engine: string; files: number; ms: number } | null>(
+    null,
+  );
+  const [codeSearching, setCodeSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -143,6 +153,45 @@ export function LocalWorkshopView({
       .then(setCommitDiffText)
       .catch((e) => setCommitDiffText(String(e)));
   }, [activeRepo?.path, selectedCommitSha]);
+
+  useEffect(() => {
+    if (!activeRepo || workshopTab !== 'search') return;
+    if (codeQuery.trim().length < 2) {
+      setCodeHits([]);
+      setCodeMeta(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setCodeSearching(true);
+      api
+        .bloodLocalCodeSearch(codeQuery, {
+          repoPath: activeRepo.path,
+          caseSensitive: codeCaseSensitive,
+          limit: 80,
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setCodeHits(res.matches);
+            setCodeMeta({
+              engine: res.engine,
+              files: res.files_scanned,
+              ms: res.elapsed_ms,
+            });
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setError(String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setCodeSearching(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeRepo?.path, workshopTab, codeQuery, codeCaseSensitive]);
 
   const filteredRepos = localRepos.filter(
     (r) =>
@@ -564,6 +613,19 @@ export function LocalWorkshopView({
             >
               <Archive className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
               <span>Stashes ({stashes.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('search')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'search'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Code Search (Blood)</span>
             </button>
           </div>
 
@@ -1045,6 +1107,73 @@ export function LocalWorkshopView({
                           Drop
                         </button>
                       </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+          {/* Tab 4: Blood Native Local Code Search */}
+          {workshopTab === 'search' && (
+            <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)] p-5">
+              <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">
+                <Search className="h-4 w-4 shrink-0 text-[var(--gh-accent)]" />
+                <input
+                  type="search"
+                  value={codeQuery}
+                  onChange={(e) => setCodeQuery(e.target.value)}
+                  placeholder={`Search source code inside ${activeRepo.name} via Blood native engine…`}
+                  className="min-w-56 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                />
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--gh-muted)] select-none">
+                  <input
+                    type="checkbox"
+                    checked={codeCaseSensitive}
+                    onChange={(e) => setCodeCaseSensitive(e.target.checked)}
+                    className="accent-[var(--gh-accent)]"
+                  />
+                  <span>Match case</span>
+                </label>
+                {codeMeta && (
+                  <span className="tabular-nums flex items-center gap-1.5 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-[11px] text-[var(--gh-muted)]">
+                    <Cpu className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                    <span>
+                      {codeMeta.engine} · {codeMeta.ms.toFixed(1)}ms · {codeMeta.files} files ·{' '}
+                      <strong className="text-[var(--gh-text)]">{codeHits.length}</strong> hits
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 space-y-1.5 overflow-y-auto">
+                {codeSearching ? (
+                  <div className="py-12 text-center text-xs text-[var(--gh-subtle)]">
+                    Blood engine scanning {activeRepo.name}…
+                  </div>
+                ) : codeQuery.trim().length < 2 ? (
+                  <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gh-border)] py-14 text-xs text-[var(--gh-subtle)]">
+                    <Search className="mb-2 h-6 w-6 opacity-50" />
+                    <span>Type at least 2 characters to grep every source file in {activeRepo.name}.</span>
+                  </div>
+                ) : codeHits.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-[var(--gh-subtle)]">
+                    No matches for “{codeQuery}” in {activeRepo.name}.
+                  </div>
+                ) : (
+                  codeHits.map((hit, idx) => (
+                    <div
+                      key={`${hit.rel_path}:${hit.line_number}:${idx}`}
+                      className="rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[var(--gh-text)]">
+                          {hit.rel_path}
+                          <span className="text-[var(--gh-accent)]">:{hit.line_number}</span>
+                        </span>
+                      </div>
+                      <pre className="mt-1 overflow-x-auto rounded bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--gh-muted)]">
+                        {hit.line_text}
+                      </pre>
                     </div>
                   ))
                 )}

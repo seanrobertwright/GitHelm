@@ -37,7 +37,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             let rep = HealthReport {
                 ok: true,
                 engine: "blood-0.0.26",
-                capabilities: ["fuzzy-search", "workspace-scan", "diff-stats"],
+                capabilities: ["fuzzy-search", "workspace-scan", "diff-stats", "local-grep"],
             }
             write_json_line(std.json.encode(rep))?
             0
@@ -46,6 +46,13 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             let raw = read_payload(args, 1)?
             let req = std.json.decode<SearchQuery>(raw)?
             let res = run_search(req)
+            write_json_line(std.json.encode(res))?
+            0
+        }
+        "grep" => {
+            let raw = read_payload(args, 1)?
+            let req = std.json.decode<CodeGrepQuery>(raw)?
+            let res = run_code_grep(req)
             write_json_line(std.json.encode(res))?
             0
         }
@@ -72,7 +79,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
         _ => {
             let err = ErrorReport {
                 ok: false,
-                error: "unknown command '$cmd' (expected: health | search | diff-stats | scan)",
+                error: "unknown command '$cmd' (expected: health | search | grep | diff-stats | scan)",
             }
             write_json_line(std.json.encode(err))?
             2
