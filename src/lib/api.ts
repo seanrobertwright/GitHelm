@@ -38,6 +38,9 @@ import type {
   UpdateCheckResult,
   UserProfileBundle,
   WikiPage,
+  WorkflowArtifactItem,
+  WorkflowDefinitionItem,
+  WorkflowDispatchSchema,
   WorkflowJobItem,
   WorkflowJobLogResponse,
   WorkflowRunItem,
@@ -262,6 +265,36 @@ export const api = {
     call<WorkflowJobLogResponse>('get_actions_job_logs', { owner, repo, jobId }),
   rerunWorkflow: (owner: string, repo: string, runId: number) =>
     call<void>('rerun_actions_workflow', { owner, repo, runId }),
+  listRepoWorkflows: (owner: string, repo: string) =>
+    call<WorkflowDefinitionItem[]>('list_repo_workflows', { owner, repo }),
+  getWorkflowDispatchInputs: (
+    owner: string,
+    repo: string,
+    workflowPath: string,
+    gitRef?: string,
+  ) =>
+    call<WorkflowDispatchSchema>('get_workflow_dispatch_inputs', {
+      owner,
+      repo,
+      workflowPath,
+      gitRef: gitRef ?? null,
+    }),
+  dispatchWorkflow: (
+    owner: string,
+    repo: string,
+    workflowId: number,
+    gitRef: string,
+    inputs: Record<string, string>,
+  ) =>
+    call<void>('dispatch_actions_workflow', { owner, repo, workflowId, gitRef, inputs }),
+  cancelWorkflowRun: (owner: string, repo: string, runId: number) =>
+    call<void>('cancel_actions_workflow', { owner, repo, runId }),
+  rerunFailedJobs: (owner: string, repo: string, runId: number) =>
+    call<void>('rerun_actions_failed_jobs', { owner, repo, runId }),
+  listRunArtifacts: (owner: string, repo: string, runId: number) =>
+    call<WorkflowArtifactItem[]>('list_actions_artifacts', { owner, repo, runId }),
+  downloadRunArtifact: (owner: string, repo: string, artifactId: number, artifactName: string) =>
+    call<string>('download_actions_artifact', { owner, repo, artifactId, artifactName }),
 
   getNotifications: () => call<NotificationItem[]>('get_inbox_notifications'),
   archiveNotification: (threadId: string) =>

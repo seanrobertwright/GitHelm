@@ -7,22 +7,36 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   Loader2,
+  Package,
+  Play,
   RotateCw,
   Search,
   Sparkles,
+  Square,
   Terminal,
+  X,
   XCircle,
 } from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
 import {
   findFirstErrorLineIndex,
+  formatBytes,
   isErrorLogLine,
   parseAnsiSegments,
   stripAnsi,
 } from '../../lib/ansiLog';
-import type { WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem } from '../../types';
+import type {
+  RepoRefItem,
+  WorkflowArtifactItem,
+  WorkflowDefinitionItem,
+  WorkflowDispatchSchema,
+  WorkflowJobItem,
+  WorkflowJobLogResponse,
+  WorkflowRunItem,
+} from '../../types';
 import { MarkdownView } from '../common/MarkdownView';
 
 interface ActionsPizzaTrackerProps {
@@ -43,8 +57,23 @@ export function ActionsPizzaTracker({
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
   const [selectedRun, setSelectedRun] = useState<WorkflowRunItem | null>(null);
   const [jobs, setJobs] = useState<WorkflowJobItem[]>([]);
+  const [artifacts, setArtifacts] = useState<WorkflowArtifactItem[]>([]);
+  const [showArtifacts, setShowArtifacts] = useState(false);
+  const [downloadingArtifactId, setDownloadingArtifactId] = useState<number | null>(null);
   const [aiDiagnosis, setAiDiagnosis] = useState<{ answer: string; provider: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  // Workflow dispatch state
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [workflows, setWorkflows] = useState<WorkflowDefinitionItem[]>([]);
+  const [refs, setRefs] = useState<RepoRefItem[]>([]);
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<number | null>(null);
+  const [dispatchRef, setDispatchRef] = useState('main');
+  const [dispatchSchema, setDispatchSchema] = useState<WorkflowDispatchSchema | null>(null);
+  const [dispatchInputs, setDispatchInputs] = useState<Record<string, string>>({});
+  const [schemaLoading, setSchemaLoading] = useState(false);
 
   // Per-job log viewer state
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
@@ -69,7 +98,9 @@ export function ActionsPizzaTracker({
             return;
           }
         }
-        setSelectedRun((prev) => prev ?? list[0]);
+        setSelectedRun((prev) =>
+          prev ? list.find((r) => r.id === prev.id) ?? list[0] : list[0],
+        );
       })
       .catch(() => setRuns([]));
   };
@@ -77,12 +108,67 @@ export function ActionsPizzaTracker({
   useEffect(() => {
     setSelectedRun(null);
     setJobs([]);
+    setArtifacts([]);
+    setShowArtifacts(false);
     setExpandedJobId(null);
     setJobLogs({});
     setLogErrors({});
     setAiDiagnosis(null);
+    setStatusBanner(null);
+    setDispatchOpen(false);
     loadRuns(initialRunId);
   }, [owner, repo, initialRunId]);
+
+  // Load workflows & refs when opening Run Workflow panel
+  useEffect(() => {
+    if (!dispatchOpen) return;
+    api
+      .listRepoWorkflows(owner, repo)
+      .then((list) => {
+        const active = list.filter((w) => w.state === 'active' || !w.state);
+        setWorkflows(active);
+        if (active.length > 0 && !selectedWorkflowId) {
+          setSelectedWorkflowId(active[0].id);
+        }
+      })
+      .catch(() => setWorkflows([]));
+
+    api
+      .listRepoRefs(owner, repo)
+      .then((list) => {
+        setRefs(list);
+        if (list.length > 0) {
+          const mainRef = list.find((r) => r.name === 'main' || r.name === 'master');
+          setDispatchRef(mainRef ? mainRef.name : list[0].name);
+        }
+      })
+      .catch(() => setRefs([]));
+  }, [dispatchOpen, owner, repo]);
+
+  // Parse workflow_dispatch inputs whenever selected workflow or ref changes
+  useEffect(() => {
+    if (!dispatchOpen || !selectedWorkflowId) return;
+    const wf = workflows.find((w) => w.id === selectedWorkflowId);
+    if (!wf) return;
+    setSchemaLoading(true);
+    api
+      .getWorkflowDispatchInputs(owner, repo, wf.path, dispatchRef || undefined)
+      .then((schema) => {
+        setDispatchSchema(schema);
+        const defaults: Record<string, string> = {};
+        for (const inp of schema.inputs) {
+          defaults[inp.name] =
+            inp.default_value ||
+            (inp.input_type === 'boolean' ? 'false' : inp.options[0] ?? '');
+        }
+        setDispatchInputs(defaults);
+      })
+      .catch(() => {
+        setDispatchSchema({ supports_dispatch: false, inputs: [] });
+        setDispatchInputs({});
+      })
+      .finally(() => setSchemaLoading(false));
+  }, [dispatchOpen, selectedWorkflowId, dispatchRef, workflows, owner, repo]);
 
   const fetchJobLog = async (jobId: number): Promise<WorkflowJobLogResponse | null> => {
     if (jobLogs[jobId]) return jobLogs[jobId];
@@ -108,6 +194,7 @@ export function ActionsPizzaTracker({
     if (!selectedRun) return;
     setAiDiagnosis(null);
     setLogSearch('');
+    setShowArtifacts(false);
     api
       .getActionsJobs(owner, repo, selectedRun.id)
       .then((loadedJobs) => {
@@ -120,6 +207,11 @@ export function ActionsPizzaTracker({
         }
       })
       .catch(() => setJobs([]));
+
+    api
+      .listRunArtifacts(owner, repo, selectedRun.id)
+      .then(setArtifacts)
+      .catch(() => setArtifacts([]));
   }, [owner, repo, selectedRun?.id, initialJobId]);
 
   const toggleJobLogs = (jobId: number) => {
@@ -130,6 +222,69 @@ export function ActionsPizzaTracker({
     setExpandedJobId(jobId);
     setLogSearch('');
     void fetchJobLog(jobId);
+  };
+
+  const handleDispatchSubmit = async () => {
+    if (!selectedWorkflowId || !dispatchRef.trim()) return;
+    setActionBusy(true);
+    setStatusBanner(null);
+    try {
+      await api.dispatchWorkflow(
+        owner,
+        repo,
+        selectedWorkflowId,
+        dispatchRef.trim(),
+        dispatchInputs,
+      );
+      setStatusBanner(`Dispatched workflow on "${dispatchRef.trim()}". Refreshing runs...`);
+      setDispatchOpen(false);
+      setTimeout(() => loadRuns(), 1800);
+    } catch (e) {
+      setStatusBanner(`Dispatch failed: ${String(e)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCancelRun = async () => {
+    if (!selectedRun) return;
+    setActionBusy(true);
+    try {
+      await api.cancelWorkflowRun(owner, repo, selectedRun.id);
+      setStatusBanner(`Requested cancellation for "${selectedRun.name}".`);
+      setTimeout(() => loadRuns(selectedRun.id), 1200);
+    } catch (e) {
+      setStatusBanner(`Cancel failed: ${String(e)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRerunFailed = async () => {
+    if (!selectedRun) return;
+    setActionBusy(true);
+    try {
+      await api.rerunFailedJobs(owner, repo, selectedRun.id);
+      setStatusBanner(`Re-running failed jobs for "${selectedRun.name}".`);
+      setTimeout(() => loadRuns(selectedRun.id), 1200);
+    } catch (e) {
+      setStatusBanner(`Re-run failed jobs error: ${String(e)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDownloadArtifact = async (art: WorkflowArtifactItem) => {
+    setDownloadingArtifactId(art.id);
+    setStatusBanner(null);
+    try {
+      const savedPath = await api.downloadRunArtifact(owner, repo, art.id, art.name);
+      setStatusBanner(`Downloaded "${art.name}" → ${savedPath}`);
+    } catch (e) {
+      setStatusBanner(`Artifact download failed: ${String(e)}`);
+    } finally {
+      setDownloadingArtifactId(null);
+    }
   };
 
   const diagnoseJobWithAi = async (targetJob?: WorkflowJobItem) => {
@@ -209,12 +364,184 @@ export function ActionsPizzaTracker({
 
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-6">
-      <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
-        <h2 className="text-base font-bold text-[var(--gh-text)]">Automated Checks Tracker</h2>
-        <p className="text-xs text-[var(--gh-muted)]">
-          Watch background test robots progress stage by stage, inspect live ANSI job logs inline, and diagnose red checks with AI.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
+        <div>
+          <h2 className="text-base font-bold text-[var(--gh-text)]">Automated Checks Tracker</h2>
+          <p className="text-xs text-[var(--gh-muted)]">
+            Trigger manual workflows, control live runs, inspect ANSI job logs, download build artifacts, and diagnose failures with AI.
+          </p>
+        </div>
+
+        {signedIn && (
+          <button
+            type="button"
+            onClick={() => setDispatchOpen((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gh-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Run Workflow</span>
+          </button>
+        )}
       </div>
+
+      {statusBanner && (
+        <div className="flex items-center justify-between rounded-lg border border-[var(--gh-accent-border)] bg-[var(--gh-panel)] px-3.5 py-2 text-xs text-[var(--gh-text)]">
+          <span className="truncate">{statusBanner}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="ml-2 text-[var(--gh-subtle)] hover:text-[var(--gh-text)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Manual Workflow Dispatch Panel */}
+      {dispatchOpen && (
+        <div className="rounded-xl border border-[var(--gh-accent-border)] bg-[var(--gh-surface)] p-4 text-xs">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="font-bold text-[var(--gh-text)]">Trigger Manual Workflow (`workflow_dispatch`)</h3>
+            <button
+              type="button"
+              onClick={() => setDispatchOpen(false)}
+              className="text-[var(--gh-subtle)] hover:text-[var(--gh-text)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {workflows.length === 0 ? (
+            <div className="text-[var(--gh-subtle)]">No active workflows found in {owner}/{repo}.</div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--gh-muted)]">Workflow</span>
+                  <select
+                    value={selectedWorkflowId ?? ''}
+                    onChange={(e) => setSelectedWorkflowId(Number(e.target.value))}
+                    className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 text-xs text-[var(--gh-text)] outline-none focus:border-[var(--gh-accent-border)]"
+                  >
+                    {workflows.map((wf) => (
+                      <option key={wf.id} value={wf.id}>
+                        {wf.name} ({wf.path})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--gh-muted)]">Branch / Tag Ref</span>
+                  {refs.length > 0 ? (
+                    <select
+                      value={dispatchRef}
+                      onChange={(e) => setDispatchRef(e.target.value)}
+                      className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 text-xs text-[var(--gh-text)] outline-none focus:border-[var(--gh-accent-border)]"
+                    >
+                      {refs.map((r) => (
+                        <option key={`${r.kind}:${r.name}`} value={r.name}>
+                          {r.name} ({r.kind})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={dispatchRef}
+                      onChange={(e) => setDispatchRef(e.target.value)}
+                      placeholder="main"
+                      className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 text-xs text-[var(--gh-text)] outline-none focus:border-[var(--gh-accent-border)]"
+                    />
+                  )}
+                </label>
+              </div>
+
+              {schemaLoading ? (
+                <div className="flex items-center gap-2 text-[var(--gh-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Inspecting workflow YAML inputs...</span>
+                </div>
+              ) : dispatchSchema && !dispatchSchema.supports_dispatch ? (
+                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  This workflow does not declare <code>on: workflow_dispatch</code> on <code>{dispatchRef}</code>.
+                </div>
+              ) : (
+                <>
+                  {dispatchSchema && dispatchSchema.inputs.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-panel)] p-3 sm:grid-cols-2">
+                      {dispatchSchema.inputs.map((inp) => (
+                        <label key={inp.name} className="space-y-1">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--gh-text)]">
+                            <span>{inp.name}</span>
+                            {inp.required && <span className="text-red-400">*</span>}
+                          </div>
+                          {inp.description && (
+                            <div className="text-[10px] text-[var(--gh-subtle)]">{inp.description}</div>
+                          )}
+                          {inp.input_type === 'choice' && inp.options.length > 0 ? (
+                            <select
+                              value={dispatchInputs[inp.name] ?? ''}
+                              onChange={(e) =>
+                                setDispatchInputs((prev) => ({ ...prev, [inp.name]: e.target.value }))
+                              }
+                              className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-surface)] px-2 py-1 text-xs text-[var(--gh-text)]"
+                            >
+                              {inp.options.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : inp.input_type === 'boolean' ? (
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="checkbox"
+                                checked={(dispatchInputs[inp.name] ?? 'false') === 'true'}
+                                onChange={(e) =>
+                                  setDispatchInputs((prev) => ({
+                                    ...prev,
+                                    [inp.name]: e.target.checked ? 'true' : 'false',
+                                  }))
+                                }
+                              />
+                              <span className="text-[11px] text-[var(--gh-muted)]">
+                                {(dispatchInputs[inp.name] ?? 'false') === 'true' ? 'true' : 'false'}
+                              </span>
+                            </div>
+                          ) : (
+                            <input
+                              type="text"
+                              value={dispatchInputs[inp.name] ?? ''}
+                              onChange={(e) =>
+                                setDispatchInputs((prev) => ({ ...prev, [inp.name]: e.target.value }))
+                              }
+                              placeholder={inp.default_value || inp.name}
+                              className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-surface)] px-2 py-1 text-xs text-[var(--gh-text)]"
+                            />
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleDispatchSubmit}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                    >
+                      {actionBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                      <span>Trigger Workflow</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {runs.length === 0 ? (
         <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-10 text-center text-xs text-[var(--gh-subtle)]">
@@ -264,7 +591,7 @@ export function ActionsPizzaTracker({
             })}
           </div>
 
-          {/* Right Domino's-Style Step Tracker + Native ANSI Log Drawer */}
+          {/* Right Domino's-Style Step Tracker + Native ANSI Log Drawer + Artifacts */}
           <div className="space-y-3 lg:col-span-8">
             {selectedRun && (
               <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
@@ -276,7 +603,7 @@ export function ActionsPizzaTracker({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     {selectedRun.conclusion === 'failure' && (
                       <button
                         type="button"
@@ -289,22 +616,65 @@ export function ActionsPizzaTracker({
                         ) : (
                           <Sparkles className="h-3.5 w-3.5" />
                         )}
-                        <span>Diagnose Failure with AI</span>
+                        <span>Diagnose with AI</span>
                       </button>
                     )}
+
+                    {artifacts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowArtifacts((prev) => !prev)}
+                        className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-semibold ${
+                          showArtifacts
+                            ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                            : 'border-[var(--gh-border)] bg-[var(--gh-panel)] text-[var(--gh-text)]'
+                        }`}
+                      >
+                        <Package className="h-3.5 w-3.5" />
+                        <span>Artifacts ({artifacts.length})</span>
+                      </button>
+                    )}
+
+                    {signedIn && selectedRun.status !== 'completed' && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleCancelRun}
+                        className="flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
+                      >
+                        <Square className="h-3 w-3" />
+                        <span>Cancel</span>
+                      </button>
+                    )}
+
+                    {signedIn && selectedRun.conclusion === 'failure' && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleRerunFailed}
+                        className="flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-50"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        <span>Re-run Failed</span>
+                      </button>
+                    )}
+
                     {signedIn && (
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={async () => {
                           await api.rerunWorkflow(owner, repo, selectedRun.id);
+                          setStatusBanner(`Re-running all jobs for "${selectedRun.name}".`);
                           loadRuns(selectedRun.id);
                         }}
-                        className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-2.5 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)]"
+                        className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-2.5 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
                       >
                         <RotateCw className="h-3.5 w-3.5" />
-                        <span>Re-run</span>
+                        <span>Re-run All</span>
                       </button>
                     )}
+
                     <button
                       type="button"
                       onClick={() => openExternalUrl(selectedRun.html_url)}
@@ -315,6 +685,55 @@ export function ActionsPizzaTracker({
                     </button>
                   </div>
                 </div>
+
+                {/* Artifacts Drawer */}
+                {showArtifacts && artifacts.length > 0 && (
+                  <div className="mt-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-panel)] p-3 text-xs">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-semibold text-[var(--gh-text)]">
+                        Build Artifacts ({artifacts.length})
+                      </span>
+                      <span className="text-[10px] text-[var(--gh-subtle)]">
+                        Saved directly to your Downloads folder
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {artifacts.map((art) => (
+                        <div
+                          key={art.id}
+                          className="flex items-center justify-between rounded-md border border-[var(--gh-border)] bg-[var(--gh-surface)] px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[var(--gh-text)]">{art.name}</div>
+                            <div className="text-[10px] text-[var(--gh-subtle)]">
+                              {formatBytes(art.size_in_bytes)}
+                              {art.expired ? ' · Expired' : ''}
+                            </div>
+                          </div>
+                          {signedIn && !art.expired ? (
+                            <button
+                              type="button"
+                              disabled={downloadingArtifactId === art.id}
+                              onClick={() => handleDownloadArtifact(art)}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2 py-1 text-[11px] font-semibold text-[var(--gh-accent)] disabled:opacity-50"
+                            >
+                              {downloadingArtifactId === art.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Download className="h-3 w-3" />
+                              )}
+                              <span>Download .zip</span>
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-[var(--gh-subtle)]">
+                              {art.expired ? 'Expired' : 'Sign in to download'}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* 4-Stage Visual Progress Bar */}
                 <div className="mt-4 grid grid-cols-4 gap-2 text-center text-[11px] font-semibold">
