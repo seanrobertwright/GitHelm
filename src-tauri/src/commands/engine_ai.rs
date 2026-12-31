@@ -1,0 +1,115 @@
+use crate::models::{AiProviderStatus, SearchCandidate, SearchResponse};
+use crate::{ai, blood_engine, updater, AppState};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
+
+#[tauri::command]
+pub async fn blood_fuzzy_search(
+    query: String,
+    limit: u64,
+    items: Vec<SearchCandidate>,
+    state: State<'_, AppState>,
+) -> Result<SearchResponse, String> {
+    let (res, ms) = blood_engine::run_fuzzy_search(&query, limit, &items).await;
+    if let Ok(mut g) = state.last_search_ms.lock() {
+        *g = ms;
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProviderStatus>, String> {
+    let has_tok = state.active_token().is_some();
+    let has_key = !state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .ai_api_key
+        .trim()
+        .is_empty();
+    Ok(ai::detect_ai_providers(has_tok, has_key).await)
+}
+
+#[tauri::command]
+pub async fn ask_githelm_ai(
+    prompt: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let (preferred, custom_key) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        (s.preferred_ai_provider.clone(), s.ai_api_key.clone())
+    };
+    let tok = state.active_token();
+    let (answer, provider_label) =
+        ai::run_plain_english_ai(&preferred, &prompt, tok.as_deref(), &custom_key).await?;
+    if let Ok(mut lbl) = state.active_ai_label.lock() {
+        *lbl = provider_label.clone();
+    }
+    Ok(serde_json::json!({
+        "answer": answer,
+        "provider": provider_label,
+    }))
+}
+
+#[tauri::command]
+pub async fn send_desktop_toast(
+    title: String,
+    body: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let enabled = state
+        .settings
+        .lock()
+        .map(|s| s.desktop_notifications)
+        .unwrap_or(true);
+    if !enabled {
+        return Ok(());
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, AppState>,
+) -> Result<updater::UpdateCheckResult, String> {
+    let tok = state.active_token();
+    updater::check_latest_release(tok.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn open_repo_from_tray(full_name: String, app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+        let _ = main.emit("githelm://open-repo", full_name);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_tray_popup(app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_main_from_tray(room: Option<String>, app: AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("tray-popup") {
+        let _ = popup.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+        if let Some(r) = room {
+            let _ = main.emit("githelm://navigate", r);
+        }
+    }
+    Ok(())
+}
