@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, openExternalUrl } from '../../lib/api';
+import { parseActionsUrlIds } from '../../lib/ansiLog';
 import type { IssueItem, PrBundle, PrFileDiff } from '../../types';
 import { MarkdownView, highlightCodeHtml } from '../common/MarkdownView';
 import { inferLanguageFromFilename } from '../common/CodeView';
@@ -29,6 +30,7 @@ interface PrReviewPanelProps {
   signedIn: boolean;
   activeLogin?: string | null;
   onOpenProfile?: (username: string) => void;
+  onInspectCheck?: (runId?: number, jobId?: number) => void;
 }
 
 interface ParsedSideRow {
@@ -95,6 +97,7 @@ export function PrReviewPanel({
   signedIn,
   activeLogin,
   onOpenProfile,
+  onInspectCheck,
 }: PrReviewPanelProps) {
   const [prs, setPrs] = useState<IssueItem[]>([]);
   const [stateFilter, setStateFilter] = useState<'open' | 'closed'>('open');
@@ -350,12 +353,12 @@ export function PrReviewPanel({
                 {bundle.check_runs.map((chk) => {
                   const passed = chk.conclusion === 'success';
                   const failed = chk.conclusion === 'failure' || chk.conclusion === 'timed_out';
+                  const parsed = parseActionsUrlIds(chk.html_url);
+                  const canInspectInApp = Boolean(onInspectCheck && (parsed.runId || parsed.jobId || chk.id));
                   return (
-                    <button
+                    <span
                       key={chk.id}
-                      type="button"
-                      onClick={() => chk.html_url && openExternalUrl(chk.html_url)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition hover:brightness-110 ${
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
                         passed
                           ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                           : failed
@@ -363,16 +366,42 @@ export function PrReviewPanel({
                             : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                       }`}
                     >
-                      {passed ? (
-                        <CheckCircle2 className="h-3 w-3" />
-                      ) : failed ? (
-                        <XCircle className="h-3 w-3" />
-                      ) : (
-                        <Clock className="h-3 w-3" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (canInspectInApp && onInspectCheck) {
+                            onInspectCheck(parsed.runId, parsed.jobId ?? chk.id);
+                          } else if (chk.html_url) {
+                            openExternalUrl(chk.html_url);
+                          }
+                        }}
+                        title={
+                          canInspectInApp
+                            ? 'Inspect live CI job logs in Split View'
+                            : 'Open check on github.com'
+                        }
+                        className="inline-flex items-center gap-1 hover:underline"
+                      >
+                        {passed ? (
+                          <CheckCircle2 className="h-3 w-3" />
+                        ) : failed ? (
+                          <XCircle className="h-3 w-3" />
+                        ) : (
+                          <Clock className="h-3 w-3" />
+                        )}
+                        <span>{chk.name}</span>
+                      </button>
+                      {chk.html_url && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalUrl(chk.html_url)}
+                          title="Open check on github.com"
+                          className="opacity-60 hover:opacity-100"
+                        >
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
                       )}
-                      <span>{chk.name}</span>
-                      <ExternalLink className="h-2.5 w-2.5 opacity-60" />
-                    </button>
+                    </span>
                   );
                 })}
               </div>

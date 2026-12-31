@@ -53,12 +53,15 @@ interface RepoWorkspaceViewProps {
   fullName: string;
   section: RepoSection;
   initialFilePath?: string;
+  initialRunId?: number;
+  initialJobId?: number;
   signedIn: boolean;
   activeLogin?: string | null;
   localRepos: LocalRepoStatus[];
   onRefreshLocalRepos: () => Promise<void>;
   onOpenRepo: (fullName: string) => void;
   onOpenProfile?: (username: string) => void;
+  onInspectCheck?: (runId?: number, jobId?: number) => void;
   onRepoDeleted: (fullName: string) => void;
 }
 
@@ -66,12 +69,15 @@ export function RepoWorkspaceView({
   fullName,
   section,
   initialFilePath,
+  initialRunId,
+  initialJobId,
   signedIn,
   activeLogin,
   localRepos,
   onRefreshLocalRepos,
   onOpenRepo,
   onOpenProfile,
+  onInspectCheck,
   onRepoDeleted,
 }: RepoWorkspaceViewProps) {
   const [owner = '', repo = ''] = fullName.split('/');
@@ -252,6 +258,7 @@ export function RepoWorkspaceView({
         signedIn={signedIn}
         activeLogin={activeLogin}
         onOpenProfile={onOpenProfile}
+        onInspectCheck={onInspectCheck}
       />
     );
   }
@@ -276,7 +283,15 @@ export function RepoWorkspaceView({
   }
 
   if (section === 'checks') {
-    return <ActionsPizzaTracker owner={owner} repo={repo} signedIn={signedIn} />;
+    return (
+      <ActionsPizzaTracker
+        owner={owner}
+        repo={repo}
+        signedIn={signedIn}
+        initialRunId={initialRunId}
+        initialJobId={initialJobId}
+      />
+    );
   }
 
   if (section === 'local-changes') {

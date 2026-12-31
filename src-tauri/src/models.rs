@@ -265,6 +265,16 @@ pub struct WorkflowJobItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowJobLogResponse {
+    pub job_id: u64,
+    pub raw_log: String,
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub first_error_line: Option<usize>,
+    pub error_excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowRunItem {
     pub id: u64,
     pub name: String,

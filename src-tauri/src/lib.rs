@@ -369,6 +369,7 @@ pub fn run() {
             commands::engine_ai::open_main_from_tray,
             commands::issues_prs::list_actions_runs,
             commands::issues_prs::get_actions_jobs,
+            commands::issues_prs::get_actions_job_logs,
             commands::issues_prs::rerun_actions_workflow,
             commands::issues_prs::get_inbox_notifications,
             commands::issues_prs::archive_notification,
@@ -407,6 +408,7 @@ pub fn run() {
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
             commands::engine_ai::ask_githelm_ai,
+            commands::engine_ai::diagnose_ci_failure,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitHelm");
@@ -593,5 +595,31 @@ mod tests {
             4,
         );
         assert!(miss.matches.is_empty());
+    }
+
+    #[test]
+    fn strips_ansi_extracts_failing_log_excerpt_and_truncates_tail() {
+        let colored = "\x1b[32mPASS\x1b[0m src/ok.test.ts\n\x1b[31m##[error]Process completed with exit code 1.\x1b[0m\n";
+        let plain = github::strip_ansi_codes(colored);
+        assert!(!plain.contains('\x1b'));
+        assert!(plain.contains("##[error]Process completed with exit code 1."));
+
+        let log = "line 1\nline 2\n\x1b[31merror[E0425]: cannot find value `foo`\x1b[0m\nline 4\n";
+        let (first_err, excerpt) = github::extract_failing_log_excerpt(log, 20);
+        assert_eq!(first_err, Some(3));
+        assert!(excerpt.contains("error[E0425]: cannot find value `foo`"));
+        assert!(!excerpt.contains('\x1b'));
+
+        let no_err_log = "step 1 ok\nstep 2 ok\nstep 3 ok\nstep 4 ok\n";
+        let (none_err, tail_excerpt) = github::extract_failing_log_excerpt(no_err_log, 2);
+        assert_eq!(none_err, None);
+        assert_eq!(tail_excerpt, "step 3 ok\nstep 4 ok");
+
+        let big = "0123456789\n".repeat(40);
+        let (capped, total_lines, truncated) = github::truncate_log_preserving_tail(&big, 80);
+        assert_eq!(total_lines, 40);
+        assert!(truncated);
+        assert!(capped.starts_with("[... earlier log lines truncated"));
+        assert!(capped.ends_with("0123456789\n"));
     }
 }

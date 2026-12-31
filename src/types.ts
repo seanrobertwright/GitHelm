@@ -31,6 +31,8 @@ export interface WorkspaceTab {
   repoFullName?: string;
   repoSection?: RepoSection;
   initialFilePath?: string;
+  initialRunId?: number;
+  initialJobId?: number;
   profileUsername?: string;
   selectedPrNumber?: number;
   selectedIssueNumber?: number;
@@ -400,6 +402,15 @@ export interface WorkflowJobItem {
   conclusion: string | null;
   html_url: string;
   steps: WorkflowStepItem[];
+}
+
+export interface WorkflowJobLogResponse {
+  job_id: number;
+  raw_log: string;
+  total_lines: number;
+  truncated: boolean;
+  first_error_line: number | null;
+  error_excerpt: string;
 }
 
 export interface WorkflowRunItem {
