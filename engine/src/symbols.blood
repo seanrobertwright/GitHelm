@@ -235,7 +235,7 @@ pub fn run_symbol_search(req: SymbolQuery) -> SymbolResponse needs { std.sys.Fs 
 
     SymbolResponse {
         ok: true,
-        engine: "blood-0.0.29",
+        engine: ENGINE_VERSION,
         files_scanned,
         symbols: hits,
     }

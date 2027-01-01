@@ -989,6 +989,19 @@ impl GitHubApi {
             return Err(format!("GitHub Logs API {status}: {text}"));
         }
 
+        if let Some(blood) =
+            crate::blood_engine::extract_ci_log_with_blood(&text, 512 * 1024, 120).await
+        {
+            return Ok(WorkflowJobLogResponse {
+                job_id,
+                raw_log: blood.raw_log,
+                total_lines: blood.total_lines,
+                truncated: blood.truncated,
+                first_error_line: blood.first_error_line,
+                error_excerpt: blood.excerpt,
+            });
+        }
+
         let (raw_log, total_lines, truncated) = truncate_log_preserving_tail(&text, 512 * 1024);
         let (first_error_line, error_excerpt) = extract_failing_log_excerpt(&raw_log, 120);
         Ok(WorkflowJobLogResponse {
@@ -1191,10 +1204,23 @@ impl GitHubApi {
                 None,
             )
             .await?;
-        Ok(val
-            .as_array()
-            .map(|arr| arr.iter().map(parse_notification).collect())
-            .unwrap_or_default())
+        let mut items = Vec::new();
+        if let Some(arr) = val.as_array() {
+            for v in arr {
+                let mut item = parse_notification(v);
+                let (bucket, priority) = crate::blood_engine::classify_notification_with_blood(
+                    &item.reason,
+                    &item.subject_title,
+                    &item.subject_type,
+                )
+                .await;
+                item.bucket = bucket;
+                item.priority = priority;
+                items.push(item);
+            }
+        }
+        items.sort_by(|a, b| b.priority.cmp(&a.priority));
+        Ok(items)
     }
 
     pub async fn mark_notification_done(&self, thread_id: &str, token: &str) -> Result<(), String> {
@@ -3028,6 +3054,7 @@ fn parse_notification(v: &Value) -> NotificationItem {
         .next()
         .and_then(|s| s.parse::<u64>().ok());
     let bucket = classify_notification_bucket(&reason, &title);
+    let priority = if bucket == "bot" { 20 } else { 50 };
 
     NotificationItem {
         id: str_field(v, "id"),
@@ -3039,6 +3066,7 @@ fn parse_notification(v: &Value) -> NotificationItem {
         subject_number,
         repo_full_name: str_field(&v["repository"], "full_name"),
         bucket,
+        priority,
     }
 }
 

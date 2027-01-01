@@ -49,14 +49,20 @@ pub fn classify_notification_blood(reason: str, title: str, kind: str) -> Notifi
     } else if k == "checksuite" || r == "ci_activity" || t.contains("workflow run failed") {
         bucket = "ci_failure"
         priority = 80
-    } else if t.contains("dependabot") || t.contains("renovate") || t.contains("bump ") {
+    } else if t.contains("dependabot")
+        || t.contains("renovate")
+        || t.contains("bump ")
+        || t.contains("chore(deps)")
+        || t.contains("build(deps)")
+        || (r == "subscribed" && t.contains("[bot]"))
+    {
         bucket = "bot"
         priority = 20
     }
 
     NotificationTriageResult {
         ok: true,
-        engine: "blood-0.0.29",
+        engine: ENGINE_VERSION,
         bucket,
         priority,
     }

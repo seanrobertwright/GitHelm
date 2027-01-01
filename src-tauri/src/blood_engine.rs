@@ -1,6 +1,6 @@
 use crate::models::{
-    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, LocalSymbolHit,
-    LocalSymbolSearchResponse, SearchCandidate, SearchHit, SearchResponse,
+    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, LocalDiffHunk, LocalFileChange,
+    LocalSymbolHit, LocalSymbolSearchResponse, SearchCandidate, SearchHit, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -90,6 +90,160 @@ pub async fn invoke_blood_serve(cmd_name: &str, payload: &str) -> Result<String,
         }
     }
     Err("blood serve exhausted retries".to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BloodHealthReport {
+    pub ok: bool,
+    pub engine: String,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedGitStatus {
+    pub ok: bool,
+    pub ahead: u64,
+    pub behind: u64,
+    pub files: Vec<LocalFileChange>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedHunksResponse {
+    pub ok: bool,
+    pub hunks: Vec<LocalDiffHunk>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BloodCiLogExcerpt {
+    pub ok: bool,
+    pub engine: String,
+    pub raw_log: String,
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub first_error_line: Option<usize>,
+    pub error_count: u64,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodNotificationTriageResult {
+    pub ok: bool,
+    pub bucket: String,
+    pub priority: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodSemverCompareResult {
+    pub ok: bool,
+    pub is_newer: bool,
+}
+
+static CACHED_HEALTH: OnceLock<Mutex<Option<BloodHealthReport>>> = OnceLock::new();
+
+pub async fn get_engine_health() -> Option<BloodHealthReport> {
+    let cell = CACHED_HEALTH.get_or_init(|| Mutex::new(None));
+    if let Some(cached) = cell.lock().await.clone() {
+        return Some(cached);
+    }
+    let raw = invoke_blood_serve("health", "").await.ok()?;
+    let report = serde_json::from_str::<BloodHealthReport>(&raw).ok()?;
+    if report.ok {
+        *cell.lock().await = Some(report.clone());
+        Some(report)
+    } else {
+        None
+    }
+}
+
+pub fn format_engine_version_label(engine_id: &str) -> String {
+    if let Some(ver) = engine_id.strip_prefix("blood-") {
+        format!("Blood {ver}")
+    } else {
+        engine_id.to_string()
+    }
+}
+
+pub async fn parse_porcelain_status_with_blood(raw: &str) -> (u64, u64, Vec<LocalFileChange>) {
+    if let Ok(resp) = invoke_blood_serve("parse-status", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedGitStatus>(&resp) {
+            if parsed.ok {
+                return (parsed.ahead, parsed.behind, parsed.files);
+            }
+        }
+    }
+    crate::local_git::parse_porcelain_status(raw)
+}
+
+pub async fn parse_diff_hunks_with_blood(raw_diff: &str) -> Vec<LocalDiffHunk> {
+    if raw_diff.trim().is_empty() {
+        return Vec::new();
+    }
+    if let Ok(resp) = invoke_blood_serve("parse-hunks", raw_diff).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedHunksResponse>(&resp) {
+            if parsed.ok {
+                return parsed.hunks;
+            }
+        }
+    }
+    crate::local_git::parse_diff_hunks(raw_diff)
+}
+
+pub async fn extract_ci_log_with_blood(
+    raw_log: &str,
+    max_bytes: u64,
+    max_lines: u64,
+) -> Option<BloodCiLogExcerpt> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "raw_log": raw_log,
+        "max_bytes": max_bytes,
+        "max_lines": max_lines,
+    }))
+    .ok()?;
+    let resp = invoke_blood_serve("ci-excerpt", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodCiLogExcerpt>(&resp).ok()?;
+    if parsed.ok {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+pub async fn classify_notification_with_blood(
+    reason: &str,
+    title: &str,
+    kind: &str,
+) -> (String, u64) {
+    if let Ok(payload) = serde_json::to_string(&serde_json::json!({
+        "reason": reason,
+        "title": title,
+        "kind": kind,
+    })) {
+        if let Ok(resp) = invoke_blood_serve("triage-notif", &payload).await {
+            if let Ok(parsed) = serde_json::from_str::<BloodNotificationTriageResult>(&resp) {
+                if parsed.ok {
+                    return (parsed.bucket, parsed.priority);
+                }
+            }
+        }
+    }
+    let bucket = crate::github::classify_notification_bucket(reason, title);
+    let priority = if bucket == "bot" { 20 } else { 50 };
+    (bucket, priority)
+}
+
+pub async fn is_newer_semver_with_blood(current: &str, latest: &str) -> Option<bool> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "current": current,
+        "latest": latest,
+    }))
+    .ok()?;
+    let resp = invoke_blood_serve("semver-cmp", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodSemverCompareResult>(&resp).ok()?;
+    if parsed.ok {
+        Some(parsed.is_newer)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -445,7 +599,7 @@ pub async fn run_local_code_search(
             LocalCodeSearchResponse {
                 ok: true,
                 engine: if locate_blood_engine_binary().is_some() {
-                    "blood-0.0.26".to_string()
+                    "blood-0.0.29".to_string()
                 } else {
                     "rust-fallback".to_string()
                 },
@@ -455,6 +609,22 @@ pub async fn run_local_code_search(
             },
             0.0,
         );
+    }
+
+    if let Ok(payload) = serde_json::to_string(&BloodCodeGrepRequest {
+        query,
+        roots,
+        case_sensitive,
+        limit,
+        max_depth: 6,
+    }) {
+        if let Ok(raw) = invoke_blood_serve("grep", &payload).await {
+            if let Ok(mut res) = serde_json::from_str::<LocalCodeSearchResponse>(&raw) {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                res.elapsed_ms = ms;
+                return (res, ms);
+            }
+        }
     }
 
     if let Some(bin) = locate_blood_engine_binary() {

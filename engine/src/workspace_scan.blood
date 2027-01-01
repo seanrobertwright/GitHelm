@@ -119,7 +119,7 @@ pub fn scan_workspace_roots(roots: Vec<str>) -> ScanResponse needs { std.sys.Fs 
 
     ScanResponse {
         ok: true,
-        engine: "blood-0.0.26",
+        engine: ENGINE_VERSION,
         roots_scanned: roots.len(),
         repos: found,
     }

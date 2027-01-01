@@ -1,5 +1,8 @@
 namespace githelm_engine
 
+/// Single source of truth for the compiled Blood engine version tag.
+pub const ENGINE_VERSION: str = "blood-0.0.29"
+
 /// Engine health payload returned by `githelm-engine health`.
 @derive(std.Json, Eq, Show)
 pub struct HealthReport {
@@ -48,7 +51,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
         "health" => {
             let rep = HealthReport {
                 ok: true,
-                engine: "blood-0.0.29",
+                engine: ENGINE_VERSION,
                 capabilities: [
                     "serve",
                     "fuzzy-search",
@@ -96,7 +99,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
         }
         "ci-excerpt" => {
             let req = std.json.decode<CiLogQuery>(payload)?
-            std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_lines))
+            std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_bytes, req.max_lines))
         }
         "triage-notif" => {
             let req = std.json.decode<NotificationTriageQuery>(payload)?
@@ -106,7 +109,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
             let req = std.json.decode<SemverCompareQuery>(payload)?
             let res = SemverCompareResult {
                 ok: true,
-                engine: "blood-0.0.29",
+                engine: ENGINE_VERSION,
                 is_newer: is_newer_semver_blood(req.current, req.latest),
             }
             std.json.encode(res)

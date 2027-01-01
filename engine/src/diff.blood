@@ -70,7 +70,7 @@ pub fn analyze_diff(patch: str) -> DiffStats {
 
     DiffStats {
         ok: true,
-        engine: "blood-0.0.26",
+        engine: ENGINE_VERSION,
         additions,
         deletions,
         hunks,

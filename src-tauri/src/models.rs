@@ -333,7 +333,9 @@ pub struct NotificationItem {
     pub subject_type: String,
     pub subject_number: Option<u64>,
     pub repo_full_name: String,
-    pub bucket: String, // "human" | "bot"
+    pub bucket: String, // "review_requested" | "mention" | "ci_failure" | "general" | "bot" | "human"
+    #[serde(default)]
+    pub priority: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

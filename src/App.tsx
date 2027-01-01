@@ -91,7 +91,7 @@ export default function App() {
   const [aiProviders, setAiProviders] = useState<AiProviderStatus[]>([]);
   const [telemetry, setTelemetry] = useState<EngineTelemetry>({
     blood_available: true,
-    blood_version: 'Blood 0.0.26',
+    blood_version: 'Blood 0.0.29',
     last_search_ms: 0,
     last_scan_ms: 0,
     offline_cache_entries: 0,

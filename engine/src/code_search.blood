@@ -239,7 +239,7 @@ pub fn run_code_grep(req: CodeGrepQuery) -> CodeGrepResponse needs { std.sys.Fs 
     if raw_q.is_empty() {
         return CodeGrepResponse {
             ok: true,
-            engine: "blood-0.0.26",
+            engine: ENGINE_VERSION,
             files_scanned: 0,
             matches: hits,
         }
@@ -280,7 +280,7 @@ pub fn run_code_grep(req: CodeGrepQuery) -> CodeGrepResponse needs { std.sys.Fs 
 
     CodeGrepResponse {
         ok: true,
-        engine: "blood-0.0.26",
+        engine: ENGINE_VERSION,
         files_scanned: files_scanned,
         matches: hits,
     }

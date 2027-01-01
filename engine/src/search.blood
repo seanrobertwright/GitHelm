@@ -149,7 +149,7 @@ pub fn run_search(req: SearchQuery) -> SearchResponse {
 
     SearchResponse {
         ok: true,
-        engine: "blood-0.0.26",
+        engine: ENGINE_VERSION,
         total_scanned: total,
         matches: hits,
     }

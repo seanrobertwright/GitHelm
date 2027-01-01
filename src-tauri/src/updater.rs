@@ -125,10 +125,15 @@ pub async fn check_latest_release(
         .to_string();
     let release_notes = body["body"].as_str().unwrap_or("").to_string();
 
+    let update_available =
+        crate::blood_engine::is_newer_semver_with_blood(CURRENT_VERSION, &latest_tag)
+            .await
+            .unwrap_or_else(|| is_newer_version(CURRENT_VERSION, &latest_tag));
+
     Ok(UpdateCheckResult {
         current_version: CURRENT_VERSION.to_string(),
         latest_version: latest_tag.trim_start_matches(['v', 'V']).to_string(),
-        update_available: is_newer_version(CURRENT_VERSION, &latest_tag),
+        update_available,
         release_url,
         release_notes,
         in_app_updater_ready: in_app_ready,

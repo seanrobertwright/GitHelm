@@ -1079,4 +1079,61 @@ index 1111111..2222222 100644
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn blood_serve_wrappers_roundtrip_all_phase1_endpoints() {
+        assert_eq!(
+            blood_engine::format_engine_version_label("blood-0.0.29"),
+            "Blood 0.0.29"
+        );
+
+        let porcelain = "## main...origin/main [ahead 3, behind 1]\nM  src/lib.rs\nUU conflict.rs\n";
+        let (ahead, behind, files) = blood_engine::parse_porcelain_status_with_blood(porcelain).await;
+        assert_eq!(ahead, 3);
+        assert_eq!(behind, 1);
+        assert_eq!(files.len(), 2);
+        assert!(files[0].staged);
+        assert_eq!(files[1].status, "Conflicted");
+
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,3 @@\n fn f() {}\n-old\n+new\n+more\n";
+        let hunks = blood_engine::parse_diff_hunks_with_blood(diff).await;
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].additions, 2);
+        assert_eq!(hunks[0].deletions, 1);
+
+        let (bot_bucket, bot_prio) = blood_engine::classify_notification_with_blood(
+            "subscribed",
+            "chore(deps): bump vite from 6.1 to 6.2",
+            "PullRequest",
+        )
+        .await;
+        assert_eq!(bot_bucket, "bot");
+        assert_eq!(bot_prio, 20);
+
+        if let Some(health) = blood_engine::get_engine_health().await {
+            assert!(health.ok);
+            assert!(health.engine.starts_with("blood-"));
+            assert!(health.capabilities.iter().any(|c| c == "serve"));
+
+            let ci = blood_engine::extract_ci_log_with_blood(
+                "ok\n\x1b[31m##[error]boom\x1b[0m\nend\n",
+                512 * 1024,
+                20,
+            )
+            .await
+            .expect("blood ci-excerpt");
+            assert_eq!(ci.first_error_line, Some(2));
+            assert!(!ci.truncated);
+            assert!(ci.excerpt.contains("##[error]boom"));
+
+            assert_eq!(
+                blood_engine::is_newer_semver_with_blood("0.4.0", "v0.5.0").await,
+                Some(true)
+            );
+            assert_eq!(
+                blood_engine::is_newer_semver_with_blood("0.4.0", "0.4.0").await,
+                Some(false)
+            );
+        }
+    }
 }
