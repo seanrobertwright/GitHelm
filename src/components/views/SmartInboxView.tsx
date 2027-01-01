@@ -20,7 +20,9 @@ export function SmartInboxView({
   const [bucket, setBucket] = useState<'human' | 'bot'>('human');
   const [selectedIdx, setSelectedIdx] = useState(0);
 
-  const humans = notifications.filter((n) => n.bucket !== 'bot');
+  const humans = notifications
+    .filter((n) => n.bucket !== 'bot')
+    .sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50));
   const bots = notifications.filter((n) => n.bucket === 'bot');
   const shown = bucket === 'human' ? humans : bots;
 
@@ -125,6 +127,21 @@ export function SmartInboxView({
               >
                 <div className="flex items-center gap-2">
                   {item.unread && <span className="h-2 w-2 rounded-full bg-[var(--gh-accent)]" />}
+                  {item.bucket === 'review_requested' && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                      Review
+                    </span>
+                  )}
+                  {item.bucket === 'mention' && (
+                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-300">
+                      Mention
+                    </span>
+                  )}
+                  {item.bucket === 'ci_failure' && (
+                    <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-300">
+                      CI Failure
+                    </span>
+                  )}
                   <span className="font-semibold text-[var(--gh-text)]">{item.subject_title}</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--gh-subtle)]">

@@ -123,7 +123,7 @@ pub fn parse_porcelain_status_blood(raw: str) -> ParsedGitStatus {
 
     ParsedGitStatus {
         ok: true,
-        engine: "blood-0.0.29",
+        engine: ENGINE_VERSION,
         ahead,
         behind,
         files,
@@ -183,7 +183,7 @@ pub fn parse_diff_hunks_blood(raw_diff: str) -> ParsedHunksResponse {
     if raw_diff.trim().is_empty() {
         return ParsedHunksResponse {
             ok: true,
-            engine: "blood-0.0.29",
+            engine: ENGINE_VERSION,
             hunks,
         }
     }
@@ -221,7 +221,7 @@ pub fn parse_diff_hunks_blood(raw_diff: str) -> ParsedHunksResponse {
 
     ParsedHunksResponse {
         ok: true,
-        engine: "blood-0.0.29",
+        engine: ENGINE_VERSION,
         hunks,
     }
 }

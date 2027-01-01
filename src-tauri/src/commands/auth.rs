@@ -47,15 +47,17 @@ pub async fn get_telemetry(state: State<'_, AppState>) -> Result<EngineTelemetry
         .lock()
         .map(|g| g.clone())
         .unwrap_or_else(|_| "Auto".to_string());
-    let blood_ok = blood_engine::locate_blood_engine_binary().is_some();
+    let health = blood_engine::get_engine_health().await;
+    let blood_ok = health.is_some() || blood_engine::locate_blood_engine_binary().is_some();
+    let blood_version = match health {
+        Some(h) => blood_engine::format_engine_version_label(&h.engine),
+        None if blood_ok => "Blood 0.0.29".to_string(),
+        None => "Rust Fallback".to_string(),
+    };
 
     Ok(EngineTelemetry {
         blood_available: blood_ok,
-        blood_version: if blood_ok {
-            "Blood 0.0.26".to_string()
-        } else {
-            "Rust Fallback".to_string()
-        },
+        blood_version,
         last_search_ms: search_ms,
         last_scan_ms: scan_ms,
         offline_cache_entries: cache_entries,

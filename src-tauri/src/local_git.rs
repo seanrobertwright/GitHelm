@@ -1,4 +1,6 @@
-use crate::blood_engine::scan_roots_with_blood;
+use crate::blood_engine::{
+    parse_diff_hunks_with_blood, parse_porcelain_status_with_blood, scan_roots_with_blood,
+};
 use crate::models::{
     LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalFileHunksResponse,
     LocalRebaseCommitItem, LocalRebaseState, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
@@ -54,7 +56,7 @@ pub async fn scan_local_repositories(roots: &[String]) -> (Vec<LocalRepoStatus>,
         let status_raw = run_git(&repo.path, &["status", "--porcelain=v1", "-b"])
             .await
             .unwrap_or_default();
-        let (ahead, behind, changed_files) = parse_porcelain_status(&status_raw);
+        let (ahead, behind, changed_files) = parse_porcelain_status_with_blood(&status_raw).await;
         let remote_full_name = run_git(&repo.path, &["remote", "get-url", "origin"])
             .await
             .ok()
@@ -875,10 +877,15 @@ pub async fn get_local_file_hunks(
         .await
         .unwrap_or_default();
 
+    let (unstaged, staged) = tokio::join!(
+        parse_diff_hunks_with_blood(&unstaged_raw),
+        parse_diff_hunks_with_blood(&staged_raw),
+    );
+
     Ok(LocalFileHunksResponse {
         file_path: file_path.to_string(),
-        unstaged: parse_diff_hunks(&unstaged_raw),
-        staged: parse_diff_hunks(&staged_raw),
+        unstaged,
+        staged,
     })
 }
 
@@ -1002,7 +1009,7 @@ pub async fn get_rebase_state(
     let status_raw = run_git(repo_path, &["status", "--porcelain=v1", "-b"])
         .await
         .unwrap_or_default();
-    let (_, _, changed_files) = parse_porcelain_status(&status_raw);
+    let (_, _, changed_files) = parse_porcelain_status_with_blood(&status_raw).await;
     let conflicted_files: Vec<String> = changed_files
         .into_iter()
         .filter(|f| f.status == "Conflicted")

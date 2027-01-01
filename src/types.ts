@@ -468,7 +468,8 @@ export interface NotificationItem {
   subject_type: string;
   subject_number: number | null;
   repo_full_name: string;
-  bucket: 'human' | 'bot' | string;
+  bucket: 'review_requested' | 'mention' | 'ci_failure' | 'general' | 'human' | 'bot' | string;
+  priority?: number;
 }
 
 export interface ReleaseAsset {

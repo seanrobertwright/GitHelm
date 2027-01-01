@@ -4,14 +4,19 @@ namespace githelm_engine
 @derive(std.Json, Eq, Show)
 pub struct CiLogQuery {
     pub raw_log: str
+    pub max_bytes: u64 = 524288
     pub max_lines: u64 = 120
 }
 
-/// Extracted CI failure window with ANSI codes stripped.
+/// Tail-capped CI log and extracted failure window with ANSI codes stripped.
 @derive(std.Json, Eq, Show)
 pub struct CiLogExcerptResponse {
     pub ok: bool
     pub engine: str
+    pub raw_log: str
+    pub total_lines: u64
+    pub truncated: bool
+    pub first_error_line: Option<u64>
     pub error_count: u64
     pub excerpt: str
 }
@@ -44,49 +49,89 @@ pub fn strip_ansi_blood(raw: str) -> str {
 pub fn is_ci_error_line_blood(line: str) -> bool {
     let lo = std.text.ascii_lower_str(line)
     lo.contains("##[error]")
-        || lo.contains("error[e")
+        || lo.contains("error[")
         || lo.contains("error:")
         || lo.contains("panicked at")
         || lo.contains("assertionerror")
         || lo.contains("process completed with exit code")
+        || lo.contains("fatal:")
+        || line.contains("FAIL ")
+        || line.contains("FAILED")
         || lo.starts_with("fail ")
         || lo.contains(" failed")
 }
 
-/// Extracts a focused failure window from a raw CI job log.
-pub fn extract_ci_excerpt_blood(raw_log: str, max_lines: u64) -> CiLogExcerptResponse {
-    let clean = strip_ansi_blood(raw_log)
-    let all_lines = clean.lines()
+/// Truncates a large CI log to `max_bytes` while preserving the failing tail on a clean line boundary.
+pub fn truncate_log_preserving_tail_blood(raw_log: str, max_bytes: u64) -> (str, u64, bool) {
+    let total_lines = raw_log.lines().len()
+    if max_bytes == 0 || raw_log.len() <= max_bytes {
+        return (raw_log.clone(), total_lines, false)
+    }
+    let start = raw_log.len() - max_bytes
+    while start < raw_log.len() && !raw_log.is_char_boundary(start) {
+        start += 1
+    }
+    let sliced = raw_log[start..raw_log.len()].clone()
+    let tail = if (try sliced.find("\n")).ok() is .Some(nl) {
+        sliced[(nl + 1)..sliced.len()].clone()
+    } else {
+        sliced
+    }
+    let prefix = "[... earlier log lines truncated to preserve failing tail ...]\n"
+    ("$prefix$tail", total_lines, true)
+}
+
+/// Caps a raw CI job log to `max_bytes` and extracts a focused failure window up to `max_lines`.
+pub fn extract_ci_excerpt_blood(
+    raw_log: str,
+    max_bytes: u64,
+    max_lines: u64,
+) -> CiLogExcerptResponse {
+    let (capped_raw, total_lines, truncated) = truncate_log_preserving_tail_blood(raw_log, max_bytes)
+    let raw_lines = capped_raw.lines()
     let cap = if max_lines == 0 { 120 } else { max_lines }
+    let stripped: Vec<str> = []
     let error_count: u64 = 0
     let first_err: Option<u64> = .None
 
-    for idx in 0..all_lines.len() {
-        if is_ci_error_line_blood(all_lines[idx].clone()) {
+    for idx in 0..raw_lines.len() {
+        let plain = strip_ansi_blood(raw_lines[idx].clone())
+        if is_ci_error_line_blood(plain) {
             error_count += 1
             if first_err is .None {
                 first_err = .Some(idx)
             }
         }
+        stripped.push(plain)
     }
 
     let start: u64 = if first_err is .Some(fe) {
-        if fe > 8 { fe - 8 } else { 0 }
-    } else if all_lines.len() > cap {
-        all_lines.len() - cap
+        if fe > 10 { fe - 10 } else { 0 }
+    } else if stripped.len() > cap {
+        stripped.len() - cap
     } else {
         0
     }
 
-    let end = std.num.min(all_lines.len(), start + cap)
+    let end = std.num.min(stripped.len(), start + cap)
     let slice: Vec<str> = []
     for i in start..end {
-        slice.push(all_lines[i].clone())
+        slice.push(stripped[i].clone())
+    }
+
+    let first_error_line: Option<u64> = if first_err is .Some(fe) {
+        .Some(fe + 1)
+    } else {
+        .None
     }
 
     CiLogExcerptResponse {
         ok: true,
-        engine: "blood-0.0.29",
+        engine: ENGINE_VERSION,
+        raw_log: capped_raw,
+        total_lines,
+        truncated,
+        first_error_line,
         error_count,
         excerpt: std.text.join(slice, "\n"),
     }

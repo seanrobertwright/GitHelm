@@ -149,17 +149,29 @@ index 111..222 100644
 
 test "blood ci_log strips ANSI and extracts failing window, triage classifies notifications and semver" {
     let raw = "step 1 ok\n##[error] assertion failed at test.rs:12\nstep 3 cleanup\n"
-    let ex = extract_ci_excerpt_blood(raw, 20)
+    let ex = extract_ci_excerpt_blood(raw, 524288, 20)
     assert ex.ok
+    assert ex.engine == ENGINE_VERSION
+    assert !ex.truncated
+    assert ex.total_lines == 3
+    assert ex.first_error_line is .Some(2)
     assert ex.error_count == 1
     assert ex.excerpt.contains("assertion failed")
+
+    let big_line = "0123456789\n"
+    let big = "$big_line$big_line$big_line$big_line$big_line$big_line$big_line$big_line$big_line$big_line"
+    let capped = extract_ci_excerpt_blood(big, 40, 10)
+    assert capped.truncated
+    assert capped.total_lines == 10
+    assert capped.raw_log.starts_with("[... earlier log lines truncated")
 
     let rev = classify_notification_blood("review_requested", "Fix auth", "PullRequest")
     assert rev.bucket == "review_requested"
     assert rev.priority == 100
 
-    let bot = classify_notification_blood("subscribed", "Bump serde from 1.0 to 1.1 (dependabot)", "PullRequest")
+    let bot = classify_notification_blood("subscribed", "chore(deps): bump vite from 6.1.0 to 6.2.0", "PullRequest")
     assert bot.bucket == "bot"
+    assert bot.priority == 20
 
     assert is_newer_semver_blood("0.3.0", "0.4.0")
     assert !is_newer_semver_blood("0.4.0", "0.3.9")
