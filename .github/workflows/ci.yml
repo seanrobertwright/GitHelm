@@ -45,6 +45,7 @@ jobs:
         working-directory: engine
         run: |
           blood --version
+          blood pkg update
           blood check
           blood lint
           blood test
