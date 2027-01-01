@@ -20,6 +20,7 @@ engine/target/
 
 # OS & editor files
 .DS_Store
+.agent-tauri/
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
