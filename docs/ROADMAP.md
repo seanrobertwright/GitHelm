@@ -99,25 +99,25 @@ Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-r
   - Stage, unstage, or discard individual diff hunks (`git apply --cached`) instead of whole files.
   - Visual squash, reword, reorder, and drop for unpushed local commits with safe abort/continue recovery.
 
-### Wave 10 (`PLANNED`) — Blood Native Core Expansion & Rust/TS Replacement
-**Goal:** Shift CPU-bound parsing, indexing, diffing, and classification out of Rust/TypeScript into native **Blood (`engine/`)** modules — keeping Tauri/Rust strictly as the thin OS, HTTP, and credential host while making Blood the true computational core of GitHelm.
-
-#### Slice 10.1 — Persistent Blood NDJSON Engine (`githelm-engine serve`)
-- Replace per-call subprocess spawning in `src-tauri/src/blood_engine.rs` with a long-lived Blood worker speaking newline-delimited JSON over stdin/stdout (with automatic crash restart and existing Rust fallback).
-- Eliminates Windows process-spawn overhead (`~15–25ms` → `<1ms` per engine call) so Blood can power high-frequency UI operations seamlessly.
-
-#### Slice 10.2 — Replace Rust & TS Git/Diff Parsers with `engine/src/git_parse.blood`
-- Migrate `parse_porcelain_status`, `parse_stash_list`, `parse_local_commit_log`, `parse_local_tag_list`, `parse_worktree_porcelain`, and `parse_remote_list` out of `src-tauri/src/local_git.rs` into native Blood.
-- Add unified-diff hunk splitting, conflict-marker detection, and side-by-side patch alignment in Blood (replacing duplicated JS parsing in `PrReviewPanel.tsx` and `LocalWorkshopView.tsx`).
-
-#### Slice 10.3 — Replace CI Log, Workflow YAML & Triage Logic with `engine/src/ci_log.blood` & `engine/src/triage.blood`
-- Move `strip_ansi_codes`, `truncate_log_preserving_tail`, `extract_failing_log_excerpt` (`src-tauri/src/github.rs`), and ANSI SGR span tokenization (`src/lib/ansiLog.ts`) into `engine/src/ci_log.blood`.
-- Move `parse_workflow_dispatch_inputs`, `classify_notification_bucket` (with multi-signal priority scoring), and semver comparison (`src-tauri/src/updater.rs`) into `engine/src/triage.blood`.
-
-#### Slice 10.4 — Blood Cross-Repo Symbol & Outline Indexer (`engine/src/symbols.blood`)
-- Extend `githelm-engine` with fast native symbol extraction (functions, structs, classes, types) across Blood, Rust, TypeScript, Python, and Go repos to power `Ctrl+K` `#symbol` instant jump across all local workspaces.
-
-### Wave 11 (`PLANNED`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
+### Wave 10 (`PLANNED`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
 - **Security & Dependabot Command View:** Triage Dependabot alerts, Secret Scanning alerts, and Code Scanning findings alongside PRs; 1-click dismiss/reopen with reason.
 - **Actions Secrets & Variables Manager:** View, add, update, and delete repo/environment Actions variables and encrypted secrets (libsodium sealed-box encryption in Rust) without opening browser Settings.
 - **Multi-Repo Batch Ops:** Run `git fetch`, status audit, or label/topic updates across an entire `Git-It` collection or local workspace root.
+
+### Wave 11 (`PLANNED`) — Blood Native Core Expansion & Rust/TS Replacement
+**Goal:** Shift CPU-bound parsing, indexing, diffing, and classification out of Rust/TypeScript into native **Blood (`engine/`)** modules — keeping Tauri/Rust strictly as the thin OS, HTTP, and credential host while making Blood the true computational core of GitHelm.
+
+#### Slice 11.1 — Persistent Blood NDJSON Engine (`githelm-engine serve`)
+- Replace per-call subprocess spawning in `src-tauri/src/blood_engine.rs` with a long-lived Blood worker speaking newline-delimited JSON over stdin/stdout (with automatic crash restart and existing Rust fallback).
+- Eliminates Windows process-spawn overhead (`~15–25ms` → `<1ms` per engine call) so Blood can power high-frequency UI operations seamlessly.
+
+#### Slice 11.2 — Replace Rust & TS Git/Diff Parsers with `engine/src/git_parse.blood`
+- Migrate `parse_porcelain_status`, `parse_stash_list`, `parse_local_commit_log`, `parse_local_tag_list`, `parse_worktree_porcelain`, and `parse_remote_list` out of `src-tauri/src/local_git.rs` into native Blood.
+- Add unified-diff hunk splitting, conflict-marker detection, and side-by-side patch alignment in Blood (replacing duplicated JS parsing in `PrReviewPanel.tsx` and `LocalWorkshopView.tsx`).
+
+#### Slice 11.3 — Replace CI Log, Workflow YAML & Triage Logic with `engine/src/ci_log.blood` & `engine/src/triage.blood`
+- Move `strip_ansi_codes`, `truncate_log_preserving_tail`, `extract_failing_log_excerpt` (`src-tauri/src/github.rs`), and ANSI SGR span tokenization (`src/lib/ansiLog.ts`) into `engine/src/ci_log.blood`.
+- Move `parse_workflow_dispatch_inputs`, `classify_notification_bucket` (with multi-signal priority scoring), and semver comparison (`src-tauri/src/updater.rs`) into `engine/src/triage.blood`.
+
+#### Slice 11.4 — Blood Cross-Repo Symbol & Outline Indexer (`engine/src/symbols.blood`)
+- Extend `githelm-engine` with fast native symbol extraction (functions, structs, classes, types) across Blood, Rust, TypeScript, Python, and Go repos to power `Ctrl+K` `#symbol` instant jump across all local workspaces.
