@@ -17,6 +17,10 @@ pub async fn fetch_hits(
     repo: &str,
     token: &str,
 ) -> Result<(GitItDocument, Option<String>), String> {
+    if let Some(res) = crate::blood_engine::gitit_remote_fetch_with_blood(owner, repo, token).await
+    {
+        return res;
+    }
     if owner.trim().is_empty() || repo.trim().is_empty() {
         return Err("Configure your Git-It owner and bookmarks repo (e.g. my-hits) in Settings.".to_string());
     }
@@ -102,6 +106,13 @@ pub async fn upsert_hit(
     token: &str,
     incoming: GitItHit,
 ) -> Result<GitItDocument, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    if let Some(res) =
+        crate::blood_engine::gitit_remote_upsert_with_blood(owner, repo, token, &incoming, &now)
+            .await
+    {
+        return res;
+    }
     mutate_hits_with_retry(
         owner,
         repo,
@@ -150,6 +161,11 @@ pub async fn remove_hit(
     token: &str,
     full_name: &str,
 ) -> Result<GitItDocument, String> {
+    if let Some(res) =
+        crate::blood_engine::gitit_remote_remove_with_blood(owner, repo, token, full_name).await
+    {
+        return res;
+    }
     let target = full_name.to_ascii_lowercase();
     mutate_hits_with_retry(
         owner,

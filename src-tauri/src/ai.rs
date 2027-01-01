@@ -39,6 +39,11 @@ async fn probe_cli_version(program: &str, args: &[&str]) -> Option<String> {
 }
 
 pub async fn detect_ai_providers(has_github_token: bool, has_custom_key: bool) -> Vec<AiProviderStatus> {
+    if let Some(providers) =
+        crate::blood_engine::detect_ai_providers_with_blood(has_github_token, has_custom_key).await
+    {
+        return providers;
+    }
     let (claude, codex, agy, ollama) = tokio::join!(
         probe_cli_version("claude", &["--version"]),
         probe_cli_version("codex", &["--version"]),
@@ -106,6 +111,16 @@ pub async fn run_plain_english_ai(
     github_token: Option<&str>,
     custom_api_key: &str,
 ) -> Result<(String, String), String> {
+    if let Some(res) = crate::blood_engine::run_plain_english_ai_with_blood(
+        preferred,
+        prompt,
+        github_token,
+        custom_api_key,
+    )
+    .await
+    {
+        return res;
+    }
     let providers = detect_ai_providers(github_token.is_some(), !custom_api_key.trim().is_empty()).await;
     let chosen = if preferred != "auto" {
         providers

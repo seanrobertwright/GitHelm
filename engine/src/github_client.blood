@@ -1,0 +1,778 @@
+namespace githelm_engine
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceFlowStartModel {
+    pub device_code: str
+    pub user_code: str
+    pub verification_uri: str
+    pub expires_in: u64
+    pub interval: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpdateCheckResultModel {
+    pub current_version: str
+    pub latest_version: str
+    pub update_available: bool
+    pub release_url: str
+    pub release_notes: str
+    pub in_app_updater_ready: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WikiPageModel {
+    pub title: str
+    pub filename: str
+    pub content: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RateLimitModel {
+    pub limit: u64 = 60
+    pub remaining: u64 = 60
+    pub reset_epoch: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BloodHttpResult {
+    pub ok: bool
+    pub status: u32
+    pub body: str
+    pub error: str = ""
+    pub rate_limit: RateLimitModel
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VerifyTokenRequest {
+    pub token: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VerifyTokenResponse {
+    pub ok: bool
+    pub account: Option<VaultAccount> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceFlowStartRequest {
+    pub client_id: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceFlowStartResponse {
+    pub ok: bool
+    pub flow: Option<DeviceFlowStartModel> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceFlowPollRequest {
+    pub client_id: str
+    pub device_code: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceFlowPollResponse {
+    pub ok: bool
+    pub pending: bool = false
+    pub account: Option<VaultAccount> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CheckUpdatesRequest {
+    pub current_version: str
+    pub token: Option<str> = .None
+    pub in_app_ready: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CheckUpdatesResponse {
+    pub ok: bool
+    pub result: Option<UpdateCheckResultModel> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitHubApiRequest {
+    pub method: str = "GET"
+    pub path_or_url: str
+    pub token: Option<str> = .None
+    pub body_json: Option<str> = .None
+    pub accept: str = "application/vnd.github+json"
+    pub content_type: str = "application/json"
+    pub timeout_ms: u32 = 30000
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoteFetchRequest {
+    pub owner: str
+    pub repo: str
+    pub token: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoteFetchResponse {
+    pub ok: bool
+    pub doc: Option<GitItDocumentModel> = .None
+    pub sha: Option<str> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoteUpsertRequest {
+    pub owner: str
+    pub repo: str
+    pub token: str
+    pub incoming: GitItHitModel
+    pub now_iso: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoteRemoveRequest {
+    pub owner: str
+    pub repo: str
+    pub token: str
+    pub full_name: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoteMutateResponse {
+    pub ok: bool
+    pub doc: Option<GitItDocumentModel> = .None
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FetchWikiRequest {
+    pub owner: str
+    pub repo: str
+    pub token: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FetchWikiResponse {
+    pub ok: bool
+    pub pages: Vec<WikiPageModel> = []
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DownloadArtifactRequest {
+    pub owner: str
+    pub repo: str
+    pub artifact_id: u64
+    pub artifact_name: str
+    pub token: str
+    pub downloads_dir: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DownloadArtifactResponse {
+    pub ok: bool
+    pub saved_path: str = ""
+    pub zip_entries: Vec<str> = []
+    pub error: str = ""
+}
+
+priv fn build_github_headers(
+    token: Option<str>,
+    accept: str,
+    content_type: str,
+    has_body: bool,
+) -> str {
+    let hdr = "Accept: $accept\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+    if has_body && !content_type.is_empty() {
+        hdr.push("Content-Type: $content_type\r\n")
+    }
+    if token is .Some(t) {
+        let trimmed = t.trim()
+        if !trimmed.is_empty() {
+            hdr.push("Authorization: Bearer $trimmed\r\n")
+        }
+    }
+    hdr
+}
+
+/// Executes any GitHub REST/GraphQL/raw HTTP request through Blood's native HTTPS client.
+pub fn github_api_call_blood(req: GitHubApiRequest) -> BloodHttpResult needs { NativeHttp } {
+    let url = if req.path_or_url.starts_with("http://") || req.path_or_url.starts_with("https://") {
+        req.path_or_url.clone()
+    } else if req.path_or_url.starts_with("/") {
+        "https://api.github.com${req.path_or_url}"
+    } else {
+        "https://api.github.com/${req.path_or_url}"
+    }
+
+    let body_bytes: Vec<u8> = match req.body_json {
+        .Some(b) => std.bytes.of_str(b)
+        .None => []
+    }
+    let headers = build_github_headers(req.token.clone(), req.accept, req.content_type, !body_bytes.is_empty())
+    let resp = http_call_blood(req.method, url, headers, body_bytes.view_of(), req.timeout_ms)
+    let text = http_body_text(resp)
+
+    BloodHttpResult {
+        ok: resp.ok,
+        status: resp.status,
+        body: text,
+        error: resp.error,
+        rate_limit: RateLimitModel {
+            limit: if resp.rate_limit > 0 { resp.rate_limit } else { 60 },
+            remaining: resp.rate_remaining,
+            reset_epoch: resp.rate_reset,
+        },
+    }
+}
+
+/// Verifies a GitHub PAT/OAuth token against `GET https://api.github.com/user`.
+pub fn verify_token_user_blood(token_redacted: std.Redacted<str>) -> VerifyTokenResponse needs { NativeHttp } {
+    let trimmed = token_redacted.expose().to_owned().trim()
+    if trimmed.is_empty() {
+        return VerifyTokenResponse {
+            ok: false,
+            error: "Token cannot be empty.",
+        }
+    }
+
+    let res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/user",
+        token: .Some(trimmed.clone()),
+    })
+    if res.status == 0 {
+        return VerifyTokenResponse {
+            ok: false,
+            error: "Could not reach GitHub: ${res.error}",
+        }
+    }
+    if !res.ok {
+        return VerifyTokenResponse {
+            ok: false,
+            error: "GitHub rejected the token (HTTP ${res.status}).",
+        }
+    }
+
+    let bytes = std.bytes.of_str(res.body)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let login = c_str(c, "login")
+    if login.is_empty() {
+        return VerifyTokenResponse {
+            ok: false,
+            error: "Missing login in GitHub user response",
+        }
+    }
+    let name_raw = c_str(c, "name")
+    let avatar_url = c_str(c, "avatar_url")
+    let html_raw = c_str(c, "html_url")
+
+    VerifyTokenResponse {
+        ok: true,
+        account: .Some(VaultAccount {
+            login: login.clone(),
+            name: if name_raw.is_empty() { login.clone() } else { name_raw },
+            avatar_url: avatar_url,
+            html_url: if html_raw.is_empty() { "https://github.com/$login" } else { html_raw },
+            auth_source: "pat",
+            token: trimmed,
+        }),
+    }
+}
+
+/// Starts GitHub OAuth Device Flow (`POST https://github.com/login/device/code`).
+pub fn start_device_flow_blood(client_id: str) -> DeviceFlowStartResponse needs { NativeHttp } {
+    let cid = client_id.trim()
+    if cid.is_empty() {
+        return DeviceFlowStartResponse {
+            ok: false,
+            error: "Set an OAuth App Client ID in Settings first.",
+        }
+    }
+
+    let form_body = "client_id=$cid&scope=repo+read%3Aorg+gist+workflow+notifications"
+    let headers = "Accept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let body_bytes = std.bytes.of_str(form_body)
+    let resp = http_call_blood("POST", "https://github.com/login/device/code", headers, body_bytes.view_of(), 20000)
+    if resp.status == 0 {
+        return DeviceFlowStartResponse {
+            ok: false,
+            error: "Failed to start GitHub Device Flow: ${resp.error}",
+        }
+    }
+    if !resp.ok {
+        return DeviceFlowStartResponse {
+            ok: false,
+            error: "GitHub Device Flow returned HTTP ${resp.status}",
+        }
+    }
+
+    let text = http_body_text(resp)
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let err_desc = c_str(c, "error_description")
+    if !err_desc.is_empty() {
+        return DeviceFlowStartResponse {
+            ok: false,
+            error: err_desc,
+        }
+    }
+
+    let uri = c_str(c, "verification_uri")
+    let exp_opt: Option<u64> = match try c.opt_u64("expires_in") {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+    let exp = exp_opt ?? 900
+    let interval_opt: Option<u64> = match try c.opt_u64("interval") {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+    let interval = interval_opt ?? 5
+
+    DeviceFlowStartResponse {
+        ok: true,
+        flow: .Some(DeviceFlowStartModel {
+            device_code: c_str(c, "device_code"),
+            user_code: c_str(c, "user_code"),
+            verification_uri: if uri.is_empty() { "https://github.com/login/device" } else { uri },
+            expires_in: exp,
+            interval: interval,
+        }),
+    }
+}
+
+/// Polls GitHub OAuth Device Flow (`POST https://github.com/login/oauth/access_token`).
+pub fn poll_device_flow_blood(client_id: str, device_code: str) -> DeviceFlowPollResponse needs { NativeHttp } {
+    let cid = client_id.trim()
+    let dc = device_code.trim()
+    let form_body = "client_id=$cid&device_code=$dc&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
+    let headers = "Accept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let body_bytes = std.bytes.of_str(form_body)
+    let resp = http_call_blood("POST", "https://github.com/login/oauth/access_token", headers, body_bytes.view_of(), 20000)
+    if resp.status == 0 {
+        return DeviceFlowPollResponse {
+            ok: false,
+            error: resp.error,
+        }
+    }
+
+    let text = http_body_text(resp)
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let access_tok = c_str(c, "access_token")
+    if !access_tok.is_empty() {
+        let verified = verify_token_user_blood(std.Redacted.new(access_tok))
+        if verified.account is .Some(acc) {
+            return DeviceFlowPollResponse {
+                ok: true,
+                pending: false,
+                account: .Some(VaultAccount {
+                    login: acc.login,
+                    name: acc.name,
+                    avatar_url: acc.avatar_url,
+                    html_url: acc.html_url,
+                    auth_source: "oauth_device",
+                    token: acc.token,
+                }),
+            }
+        }
+        return DeviceFlowPollResponse {
+            ok: false,
+            error: verified.error,
+        }
+    }
+
+    let err_code = c_str(c, "error")
+    if err_code == "authorization_pending" || err_code == "slow_down" {
+        return DeviceFlowPollResponse {
+            ok: true,
+            pending: true,
+        }
+    }
+    let err_desc = c_str(c, "error_description")
+    DeviceFlowPollResponse {
+        ok: false,
+        error: if !err_desc.is_empty() { err_desc } else { err_code },
+    }
+}
+
+/// Checks latest GitHelm release on GitHub and compares SemVer natively in Blood.
+pub fn check_latest_release_blood(req: CheckUpdatesRequest) -> CheckUpdatesResponse needs { NativeHttp } {
+    let releases_url = "https://github.com/seanrobertwright/GitHelm/releases"
+    let res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/repos/seanrobertwright/GitHelm/releases/latest",
+        token: req.token.clone(),
+    })
+
+    if res.status == 404 {
+        return CheckUpdatesResponse {
+            ok: true,
+            result: .Some(UpdateCheckResultModel {
+                current_version: req.current_version.clone(),
+                latest_version: req.current_version.clone(),
+                update_available: false,
+                release_url: releases_url,
+                release_notes: "You are running the latest build (no public release tagged yet).",
+                in_app_updater_ready: req.in_app_ready,
+            }),
+        }
+    }
+    if !res.ok {
+        return CheckUpdatesResponse {
+            ok: false,
+            error: if res.status == 0 { res.error } else { "Release check returned HTTP ${res.status}" },
+        }
+    }
+
+    let bytes = std.bytes.of_str(res.body)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let tag_raw = c_str(c, "tag_name")
+    let latest_tag = if tag_raw.is_empty() { req.current_version.clone() } else { tag_raw }
+    let html_url = c_str(c, "html_url")
+    let body_notes = c_str(c, "body")
+    let update_available = is_newer_semver_blood(req.current_version, latest_tag)
+    let clean_ver = if latest_tag.starts_with("v") || latest_tag.starts_with("V") {
+        latest_tag[1..latest_tag.len()].clone()
+    } else {
+        latest_tag
+    }
+
+    CheckUpdatesResponse {
+        ok: true,
+        result: .Some(UpdateCheckResultModel {
+            current_version: req.current_version.clone(),
+            latest_version: clean_ver,
+            update_available: update_available,
+            release_url: if html_url.is_empty() { releases_url } else { html_url },
+            release_notes: body_notes,
+            in_app_updater_ready: req.in_app_ready,
+        }),
+    }
+}
+
+priv fn strip_ascii_ws(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+            out.push_byte(b)
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+/// Fetches and decodes `hits.json` from the user's private Git-It bookmarks repository.
+pub fn gitit_fetch_hits_blood(req: GitItRemoteFetchRequest) -> GitItRemoteFetchResponse needs { NativeHttp } {
+    let owner = req.owner.trim()
+    let repo = req.repo.trim()
+    let token = req.token.trim()
+    if owner.is_empty() || repo.is_empty() {
+        return GitItRemoteFetchResponse {
+            ok: false,
+            error: "Configure your Git-It owner and bookmarks repo (e.g. my-hits) in Settings.",
+        }
+    }
+    if token.is_empty() {
+        return GitItRemoteFetchResponse {
+            ok: false,
+            error: "Sign in to GitHub to sync your private Git-It bookmarks repo.",
+        }
+    }
+
+    let res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/repos/$owner/$repo/contents/hits.json",
+        token: .Some(token.clone()),
+    })
+    if res.status == 404 {
+        return GitItRemoteFetchResponse {
+            ok: true,
+            doc: .Some(GitItDocumentModel { version: 1, hits: [] }),
+            sha: .None,
+        }
+    }
+    if !res.ok {
+        return GitItRemoteFetchResponse {
+            ok: false,
+            error: "Reading $owner/$repo/hits.json failed (HTTP ${res.status}).",
+        }
+    }
+
+    let bytes = std.bytes.of_str(res.body)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let sha_str = c_str(c, "sha")
+    let sha: Option<str> = if sha_str.is_empty() { .None } else { .Some(sha_str.clone()) }
+    let encoding = c_str(c, "encoding")
+    let b64_raw = if encoding == "base64" {
+        c_str(c, "content")
+    } else if !sha_str.is_empty() {
+        let blob_res = github_api_call_blood(GitHubApiRequest {
+            method: "GET",
+            path_or_url: "/repos/$owner/$repo/git/blobs/$sha_str",
+            token: .Some(token.clone()),
+        })
+        let bb = std.bytes.of_str(blob_res.body)
+        let bc = std.json.Cursor.new(bb.view_of())
+        c_str(bc, "content")
+    } else {
+        ""
+    }
+
+    let cleaned = strip_ascii_ws(b64_raw)
+    let cleaned_bytes = std.bytes.of_str(cleaned)
+    let decoded_res = try std.enc.base64_decode_vec(cleaned_bytes.view_of(), std.enc.Base64.Standard)
+    let decoded = match decoded_res {
+        .Ok(v) => v
+        .Err(_) => {
+            return GitItRemoteFetchResponse {
+                ok: false,
+                error: "hits.json base64 could not be decoded.",
+            }
+        }
+    }
+    let text_res = try std.text.from_utf8_slice(decoded.view_of())
+    let text = match text_res {
+        .Ok(s) => s
+        .Err(_) => {
+            return GitItRemoteFetchResponse {
+                ok: false,
+                error: "hits.json is not valid UTF-8.",
+            }
+        }
+    }
+    let doc_res = try std.json.decode<GitItDocumentModel>(text)
+    match doc_res {
+        .Ok(doc) => GitItRemoteFetchResponse {
+            ok: true,
+            doc: .Some(doc),
+            sha: sha,
+        }
+        .Err(_) => GitItRemoteFetchResponse {
+            ok: false,
+            error: "hits.json parse error",
+        }
+    }
+}
+
+@derive(std.Json)
+struct ContentsPutPayload {
+    message: str
+    content: str
+    @std.Json(omit_empty)
+    sha: Option<str> = .None
+}
+
+priv fn put_hits_with_retry_blood(
+    owner: str,
+    repo: str,
+    token: str,
+    commit_msg: str,
+    incoming_opt: Option<GitItHitModel>,
+    remove_target: str,
+    now_iso: str,
+) -> GitItRemoteMutateResponse needs { NativeHttp } {
+    let budget = schedule.RetryBudget.new(4, 1)
+    let attempts: u64 = 0
+
+    while attempts < 4 {
+        attempts += 1
+        let fetched = gitit_fetch_hits_blood(GitItRemoteFetchRequest {
+            owner: owner.clone(),
+            repo: repo.clone(),
+            token: token.clone(),
+        })
+        if !fetched.ok {
+            budget.close()
+            return GitItRemoteMutateResponse { ok: false, error: fetched.error }
+        }
+        let doc0 = fetched.doc ?? GitItDocumentModel { version: 1, hits: [] }
+        let next_doc = match incoming_opt {
+            .Some(inc) => gitit_upsert_hit_blood(doc0, inc, now_iso)
+            .None => gitit_remove_hit_blood(doc0, remove_target)
+        }
+
+        let compact = std.json.encode(next_doc)
+        let pretty = ((try std.json.format_pretty(compact)).ok() ?? compact)
+        pretty.push("\n")
+        let pretty_bytes = std.bytes.of_str(pretty)
+        let content_b64 = std.enc.base64_str(pretty_bytes.view_of(), std.enc.Base64.Standard)
+
+        let body_json = std.json.encode(ContentsPutPayload {
+            message: commit_msg.clone(),
+            content: content_b64,
+            sha: fetched.sha,
+        })
+        let put_res = github_api_call_blood(GitHubApiRequest {
+            method: "PUT",
+            path_or_url: "/repos/${owner.trim()}/${repo.trim()}/contents/hits.json",
+            token: .Some(token.clone()),
+            body_json: .Some(body_json),
+        })
+
+        if put_res.ok {
+            let _ = budget.record_success()
+            budget.close()
+            return GitItRemoteMutateResponse {
+                ok: true,
+                doc: .Some(next_doc),
+            }
+        }
+        let conflict = put_res.status == 409 || put_res.status == 422
+        if !conflict || !budget.try_spend(1) {
+            budget.close()
+            return GitItRemoteMutateResponse {
+                ok: false,
+                error: "Saving hits.json failed (HTTP ${put_res.status}).",
+            }
+        }
+    }
+
+    budget.close()
+    GitItRemoteMutateResponse {
+        ok: false,
+        error: "hits.json kept changing concurrently. Try again.",
+    }
+}
+
+/// Upserts a bookmark in remote `hits.json` with optimistic-concurrency 409/422 retries.
+pub fn gitit_upsert_remote_blood(req: GitItRemoteUpsertRequest) -> GitItRemoteMutateResponse needs { NativeHttp } {
+    let msg = "GitHelm / Git It: ${req.incoming.fullName}"
+    put_hits_with_retry_blood(
+        req.owner,
+        req.repo,
+        req.token,
+        msg,
+        .Some(req.incoming.clone()),
+        "",
+        req.now_iso,
+    )
+}
+
+/// Removes a bookmark from remote `hits.json` with optimistic-concurrency 409/422 retries.
+pub fn gitit_remove_remote_blood(req: GitItRemoteRemoveRequest) -> GitItRemoteMutateResponse needs { NativeHttp } {
+    let msg = "GitHelm: remove ${req.full_name}"
+    put_hits_with_retry_blood(
+        req.owner,
+        req.repo,
+        req.token,
+        msg,
+        .None,
+        req.full_name,
+        "",
+    )
+}
+
+/// Clones a GitHub Wiki repository shallowly and returns its Markdown pages.
+pub fn fetch_wiki_pages_blood(req: FetchWikiRequest) -> FetchWikiResponse needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tmp = std.r#test.TempDir.with_prefix("githelm_wiki_") catch {
+        std.sys.IoError { .. } => {
+            return FetchWikiResponse { ok: false, error: "failed to create temp wiki dir" }
+        }
+    }
+    let dir = tmp.path()
+
+    let clone_url = match req.token {
+        .Some(t) if !t.trim().is_empty() => "https://x-access-token:${t.trim()}@github.com/${req.owner}/${req.repo}.wiki.git"
+        _ => "https://github.com/${req.owner}/${req.repo}.wiki.git"
+    }
+
+    let cmd = std.sys.command("git")
+    cmd.args = ["clone", "--depth", "1", clone_url, dir.clone()]
+    let run_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(_) = run_opt else {
+        tmp.close_quiet()
+        return FetchWikiResponse { ok: true, pages: [] }
+    }
+
+    let pages: Vec<WikiPageModel> = []
+    let entries_opt = (try std.sys.Fs.list(dir)).ok()
+    if entries_opt is .Some(entries) {
+        for ent in entries {
+            let fname = ent.name.clone()
+            let lo = std.text.ascii_lower_str(fname)
+            let is_doc = lo.ends_with(".md") || lo.ends_with(".markdown") || lo.ends_with(".txt")
+            if !is_doc {
+                continue
+            }
+            let full_path = std.path.join(dir, fname)
+            if (try std.sys.Fs.read_text(full_path)).ok() is .Some(content) {
+                let stem = if lo.ends_with(".markdown") {
+                    fname[0..(fname.len() - 9)].clone()
+                } else if lo.ends_with(".md") {
+                    fname[0..(fname.len() - 3)].clone()
+                } else {
+                    fname[0..(fname.len() - 4)].clone()
+                }
+                let title = stem.replace("-", " ")
+                pages.push(WikiPageModel {
+                    title: title,
+                    filename: fname,
+                    content: content,
+                })
+            }
+        }
+    }
+
+    pages.sort_by { a, b =>
+        let a_home = a.title == "Home"
+        let b_home = b.title == "Home"
+        if a_home && !b_home {
+            Ordering.Less
+        } else if !a_home && b_home {
+            Ordering.Greater
+        } else {
+            a.title.cmp(b.title)
+        }
+    }
+
+    tmp.close_quiet()
+    FetchWikiResponse {
+        ok: true,
+        pages: pages,
+    }
+}
+
+/// Downloads a GitHub Actions artifact ZIP, inspects its entries with `pkg/zip`, and saves it to disk.
+pub fn download_actions_artifact_blood(req: DownloadArtifactRequest) -> DownloadArtifactResponse needs { std.sys.Fs, NativeHttp } {
+    let url = "https://api.github.com/repos/${req.owner}/${req.repo}/actions/artifacts/${req.artifact_id}/zip"
+    let headers = build_github_headers(.Some(req.token.clone()), "application/vnd.github+json", "", false)
+    let empty: Vec<u8> = []
+    let resp = http_call_blood("GET", url, headers, empty.view_of(), 60000)
+    if !resp.ok {
+        return DownloadArtifactResponse {
+            ok: false,
+            error: "Downloading artifact failed (HTTP ${resp.status}).",
+        }
+    }
+
+    let zip_info = inspect_zip_bytes_blood(resp.body.view_of())
+    let safe_name = sanitize_artifact_filename_blood(req.artifact_name)
+    let out_dir = req.downloads_dir.replace("\\", "/")
+    let exists = (try std.sys.Fs.exists(out_dir)).ok() ?? false
+    if !out_dir.is_empty() && !exists {
+        let mk = try std.sys.Fs.make_dir_all(out_dir)
+        if mk.is_err() {
+            return DownloadArtifactResponse {
+                ok: false,
+                error: "failed to create downloads directory",
+            }
+        }
+    }
+
+    let out_path = std.path.join(out_dir, "$safe_name-${req.artifact_id}.zip")
+    let wr = try std.sys.Fs.write(out_path, resp.body)
+    if wr.is_err() {
+        return DownloadArtifactResponse {
+            ok: false,
+            error: "failed to save artifact zip",
+        }
+    }
+
+    DownloadArtifactResponse {
+        ok: true,
+        saved_path: out_path,
+        zip_entries: zip_info.entries,
+    }
+}

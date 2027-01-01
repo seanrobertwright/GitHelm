@@ -82,6 +82,12 @@ pub async fn check_latest_release(
     token: Option<&str>,
     in_app_ready: bool,
 ) -> Result<UpdateCheckResult, String> {
+    if let Some(res) =
+        crate::blood_engine::check_latest_release_with_blood(CURRENT_VERSION, token, in_app_ready)
+            .await
+    {
+        return res;
+    }
     let client = Client::builder()
         .user_agent(format!("GitHelm/{CURRENT_VERSION}"))
         .build()

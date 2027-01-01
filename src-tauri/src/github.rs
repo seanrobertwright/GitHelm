@@ -1157,6 +1157,23 @@ impl GitHubApi {
         artifact_name: &str,
         token: &str,
     ) -> Result<String, String> {
+        let dl_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .to_string_lossy()
+            .to_string();
+        if let Some(res) = crate::blood_engine::download_actions_artifact_with_blood(
+            owner,
+            repo,
+            artifact_id,
+            artifact_name,
+            token,
+            &dl_dir,
+        )
+        .await
+        {
+            return res;
+        }
         let url = format!(
             "https://api.github.com/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip"
         );
@@ -2299,6 +2316,10 @@ impl GitHubApi {
     }
 
     pub async fn fetch_wiki_pages(&self, owner: &str, repo: &str) -> Result<Vec<WikiPage>, String> {
+        if let Some(res) = crate::blood_engine::fetch_wiki_pages_with_blood(owner, repo, None).await
+        {
+            return res;
+        }
         let base_dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("GitHelm")
