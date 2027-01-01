@@ -15,6 +15,19 @@ pub struct ErrorReport {
     pub error: str
 }
 
+/// Envelope for persistent NDJSON `githelm-engine serve` requests.
+@derive(std.Json, Eq, Show)
+pub struct ServeRequest {
+    pub cmd: str
+    pub payload: str = ""
+}
+
+/// Input payload for `githelm-engine scan` in NDJSON serve mode.
+@derive(std.Json, Eq, Show)
+pub struct ScanRequest {
+    pub roots: Vec<str>
+}
+
 priv fn read_payload(args: Vec<str>, arg_idx: u64) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if args.get_view(arg_idx) is .Some(path_view) {
         let p = path_view.to_owned()
@@ -29,42 +42,151 @@ priv fn write_json_line(body: str) needs { std.sys.Stdio } fails { std.sys.IoErr
     std.sys.Stdio.write_out("$body\n")?
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
-
+/// Executes a single engine command against a string payload and returns a compact JSON line.
+pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     match cmd {
         "health" => {
             let rep = HealthReport {
                 ok: true,
-                engine: "blood-0.0.26",
-                capabilities: ["fuzzy-search", "workspace-scan", "diff-stats", "local-grep"],
+                engine: "blood-0.0.29",
+                capabilities: [
+                    "serve",
+                    "fuzzy-search",
+                    "workspace-scan",
+                    "diff-stats",
+                    "local-grep",
+                    "git-parse",
+                    "ci-log",
+                    "triage",
+                    "symbols",
+                ],
             }
-            write_json_line(std.json.encode(rep))?
-            0
+            std.json.encode(rep)
         }
         "search" => {
-            let raw = read_payload(args, 1)?
-            let req = std.json.decode<SearchQuery>(raw)?
-            let res = run_search(req)
-            write_json_line(std.json.encode(res))?
-            0
+            let req = std.json.decode<SearchQuery>(payload)?
+            std.json.encode(run_search(req))
         }
         "grep" => {
-            let raw = read_payload(args, 1)?
-            let req = std.json.decode<CodeGrepQuery>(raw)?
-            let res = run_code_grep(req)
-            write_json_line(std.json.encode(res))?
-            0
+            let req = std.json.decode<CodeGrepQuery>(payload)?
+            std.json.encode(run_code_grep(req))
+        }
+        "symbols" => {
+            let req = std.json.decode<SymbolQuery>(payload)?
+            std.json.encode(run_symbol_search(req))
         }
         "diff-stats" => {
-            let raw = read_payload(args, 1)?
-            let stats = if raw.trim().starts_with("{") {
-                let wrapped = std.json.decode<DiffInput>(raw)?
+            let stats = if payload.trim().starts_with("{") {
+                let wrapped = std.json.decode<DiffInput>(payload)?
                 analyze_diff(wrapped.patch)
             } else {
-                analyze_diff(raw)
+                analyze_diff(payload)
             }
-            write_json_line(std.json.encode(stats))?
+            std.json.encode(stats)
+        }
+        "scan" => {
+            let req = std.json.decode<ScanRequest>(payload)?
+            std.json.encode(scan_workspace_roots(req.roots))
+        }
+        "parse-status" => {
+            std.json.encode(parse_porcelain_status_blood(payload))
+        }
+        "parse-hunks" => {
+            std.json.encode(parse_diff_hunks_blood(payload))
+        }
+        "ci-excerpt" => {
+            let req = std.json.decode<CiLogQuery>(payload)?
+            std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_lines))
+        }
+        "triage-notif" => {
+            let req = std.json.decode<NotificationTriageQuery>(payload)?
+            std.json.encode(classify_notification_blood(req.reason, req.title, req.kind))
+        }
+        "semver-cmp" => {
+            let req = std.json.decode<SemverCompareQuery>(payload)?
+            let res = SemverCompareResult {
+                ok: true,
+                engine: "blood-0.0.29",
+                is_newer: is_newer_semver_blood(req.current, req.latest),
+            }
+            std.json.encode(res)
+        }
+        _ => {
+            let err = ErrorReport {
+                ok: false,
+                error: "unknown command '$cmd'",
+            }
+            std.json.encode(err)
+        }
+    }
+}
+
+priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let pending = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.bytes.Bytes.with_capacity(4096)
+
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 {
+            break
+        }
+        pending.push_bytes(chunk.view_of())
+
+        loop {
+            let view = pending.view_of()
+            let nl_pos: Option<u64> = .None
+            for i in 0..view.len() {
+                if view[i] == '\n' {
+                    nl_pos = .Some(i)
+                    break
+                }
+            }
+            let .Some(pos) = nl_pos else { break }
+
+            let line_bytes = std.bytes.Bytes.with_capacity(pos)
+            for j in 0..pos {
+                line_bytes.push_byte(view[j])
+            }
+            let rest = std.bytes.Bytes.with_capacity(view.len() - pos - 1)
+            for k in (pos + 1)..view.len() {
+                rest.push_byte(view[k])
+            }
+            pending = rest
+
+            let line_opt = (try line_bytes.to_str()).ok()
+            let .Some(line) = line_opt else {
+                write_json_line(std.json.encode(ErrorReport { ok: false, error: "invalid_utf8" }))?
+                continue
+            }
+            let trimmed = line.trim()
+            if trimmed.is_empty() {
+                continue
+            }
+            let req_opt = (try std.json.decode<ServeRequest>(trimmed)).ok()
+            let .Some(req) = req_opt else {
+                write_json_line(std.json.encode(ErrorReport { ok: false, error: "invalid_json" }))?
+                continue
+            }
+            if req.cmd == "quit" {
+                return 0
+            }
+            let response = handle_engine_command(req.cmd, req.payload) catch {
+                std.json.Bad { .. } => std.json.encode(ErrorReport { ok: false, error: "invalid_payload_json" })
+            }
+            write_json_line(response)?
+        }
+    }
+    0
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
+
+    match cmd {
+        "serve" => run_serve_loop()?
+        "health" => {
+            write_json_line(handle_engine_command("health", "")?)?
             0
         }
         "scan" => {
@@ -76,10 +198,15 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             write_json_line(std.json.encode(res))?
             0
         }
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "ci-excerpt" | "triage-notif" | "semver-cmp" => {
+            let raw = read_payload(args, 1)?
+            write_json_line(handle_engine_command(cmd, raw)?)?
+            0
+        }
         _ => {
             let err = ErrorReport {
                 ok: false,
-                error: "unknown command '$cmd' (expected: health | search | grep | diff-stats | scan)",
+                error: "unknown command '$cmd' (expected: serve | health | search | grep | symbols | diff-stats | scan | parse-status | parse-hunks | ci-excerpt | triage-notif | semver-cmp)",
             }
             write_json_line(std.json.encode(err))?
             2

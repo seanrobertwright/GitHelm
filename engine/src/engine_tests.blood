@@ -112,3 +112,92 @@ test "local code grep searches across repos, skips ignored dirs/binaries, and tr
         assert cs.matches.len() == 0
     }
 }
+
+test "blood git_parse handles porcelain status and unified diff hunk splitting" {
+    let status = parse_porcelain_status_blood("## main...origin/main [ahead 2, behind 1]\nM  src/lib.rs\n M README.md\nUU conflict.txt\n?? new.blood\n")
+    assert status.ok
+    assert status.ahead == 2
+    assert status.behind == 1
+    assert status.files.len() == 4
+    assert status.files[0].staged
+    assert status.files[2].status == "Conflicted"
+    assert !status.files[2].staged
+
+    let diff = """
+diff --git a/demo.rs b/demo.rs
+index 111..222 100644
+--- a/demo.rs
++++ b/demo.rs
+@@ -1,3 +1,4 @@
+ fn a() {}
+-let x = 1;
++let x = 2;
++let y = 3;
+@@ -15,2 +16,2 @@
+-old()
++new()
+"""
+    let parsed = parse_diff_hunks_blood(diff)
+    assert parsed.ok
+    assert parsed.hunks.len() == 2
+    assert parsed.hunks[0].additions == 2
+    assert parsed.hunks[0].deletions == 1
+    assert parsed.hunks[0].patch.contains("+let y = 3;")
+    assert !parsed.hunks[0].patch.contains("+new()")
+    assert parsed.hunks[1].old_start == 15
+}
+
+test "blood ci_log strips ANSI and extracts failing window, triage classifies notifications and semver" {
+    let raw = "step 1 ok\n##[error] assertion failed at test.rs:12\nstep 3 cleanup\n"
+    let ex = extract_ci_excerpt_blood(raw, 20)
+    assert ex.ok
+    assert ex.error_count == 1
+    assert ex.excerpt.contains("assertion failed")
+
+    let rev = classify_notification_blood("review_requested", "Fix auth", "PullRequest")
+    assert rev.bucket == "review_requested"
+    assert rev.priority == 100
+
+    let bot = classify_notification_blood("subscribed", "Bump serde from 1.0 to 1.1 (dependabot)", "PullRequest")
+    assert bot.bucket == "bot"
+
+    assert is_newer_semver_blood("0.3.0", "0.4.0")
+    assert !is_newer_semver_blood("0.4.0", "0.3.9")
+    assert is_newer_semver_blood("v0.3.0", "v0.3.1")
+}
+
+test "blood cross-repo symbol indexer extracts functions, structs, and interfaces in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/GitHelm/.git")?
+        std.sys.write_text("/ws/GitHelm/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.make_dir_all("/ws/GitHelm/src")?
+        std.sys.write_text(
+            "/ws/GitHelm/src/demo.ts",
+            "export interface HelmConfig {\n  theme: string;\n}\nexport async function bootGitHelm() {\n  return true;\n}\n",
+        )?
+        std.sys.write_text(
+            "/ws/GitHelm/src/core.rs",
+            "pub struct BloodWorker {}\npub fn dispatch_engine() {}\n",
+        )?
+
+        let all = run_symbol_search(SymbolQuery {
+            query: "",
+            roots: ["/ws"],
+            limit: 20,
+            max_depth: 5,
+        })
+        assert all.ok
+        assert all.files_scanned == 2
+        assert all.symbols.len() == 4
+
+        let filtered = run_symbol_search(SymbolQuery {
+            query: "bloodworker",
+            roots: ["/ws"],
+            limit: 10,
+            max_depth: 5,
+        })
+        assert filtered.symbols.len() == 1
+        assert filtered.symbols[0].kind == "struct"
+        assert filtered.symbols[0].name == "BloodWorker"
+    }
+}

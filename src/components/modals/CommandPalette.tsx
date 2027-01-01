@@ -20,6 +20,7 @@ import type {
   IssueItem,
   LocalCodeSearchHit,
   LocalRepoStatus,
+  LocalSymbolHit,
   RepoSummary,
   SearchCandidate,
   SearchHit,
@@ -56,7 +57,7 @@ export function CommandPalette({
   onOpenLocalRepo,
   onSearchMsUpdate,
 }: CommandPaletteProps) {
-  const [mode, setMode] = useState<'jump' | 'code' | 'local'>('jump');
+  const [mode, setMode] = useState<'jump' | 'code' | 'local' | 'symbols'>('jump');
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<SearchHit[]>([]);
   const [codeHits, setCodeHits] = useState<CodeSearchHit[]>([]);
@@ -66,8 +67,12 @@ export function CommandPalette({
   const [localCodeLoading, setLocalCodeLoading] = useState(false);
   const [localCodeError, setLocalCodeError] = useState<string | null>(null);
   const [localFilesScanned, setLocalFilesScanned] = useState(0);
+  const [symbolHits, setSymbolHits] = useState<LocalSymbolHit[]>([]);
+  const [symbolLoading, setSymbolLoading] = useState(false);
+  const [symbolError, setSymbolError] = useState<string | null>(null);
+  const [symbolFilesScanned, setSymbolFilesScanned] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [engineTag, setEngineTag] = useState('blood-0.0.26');
+  const [engineTag, setEngineTag] = useState('blood-0.0.29');
   const [elapsedMs, setElapsedMs] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -80,23 +85,63 @@ export function CommandPalette({
       setLocalCodeHits([]);
       setLocalCodeError(null);
       setLocalFilesScanned(0);
+      setSymbolHits([]);
+      setSymbolError(null);
+      setSymbolFilesScanned(0);
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [open]);
 
   const lowerTrim = query.trim().toLowerCase();
-  const effectiveMode: 'jump' | 'code' | 'local' = lowerTrim.startsWith('local:')
-    ? 'local'
-    : lowerTrim.startsWith('code:')
-      ? 'code'
-      : mode;
+  const effectiveMode: 'jump' | 'code' | 'local' | 'symbols' = lowerTrim.startsWith('#')
+    ? 'symbols'
+    : lowerTrim.startsWith('local:')
+      ? 'local'
+      : lowerTrim.startsWith('code:')
+        ? 'code'
+        : mode;
+  const symbolQuery = lowerTrim.startsWith('#') ? query.trim().slice(1).trim() : query.trim();
   const codeQuery = lowerTrim.startsWith('code:')
     ? query.trim().slice(5).trim()
     : query.trim();
   const localCodeQuery = lowerTrim.startsWith('local:')
     ? query.trim().slice(6).trim()
     : query.trim();
+
+  useEffect(() => {
+    if (!open || effectiveMode !== 'symbols') return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setSymbolLoading(true);
+      setSymbolError(null);
+      api
+        .bloodSymbolSearch(symbolQuery, { limit: 40 })
+        .then((res) => {
+          if (!cancelled) {
+            setSymbolHits(res.symbols);
+            setSymbolFilesScanned(res.files_scanned);
+            setEngineTag(res.engine);
+            setElapsedMs(res.elapsed_ms);
+            setSelectedIndex(0);
+            onSearchMsUpdate(res.elapsed_ms);
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) {
+            setSymbolHits([]);
+            setSymbolError(String(e));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSymbolLoading(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, effectiveMode, symbolQuery, onSearchMsUpdate]);
 
   useEffect(() => {
     if (!open || effectiveMode !== 'local') return;
@@ -268,11 +313,13 @@ export function CommandPalette({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     const activeCount =
-      effectiveMode === 'code'
-        ? codeHits.length
-        : effectiveMode === 'local'
-          ? localCodeHits.length
-          : matches.length;
+      effectiveMode === 'symbols'
+        ? symbolHits.length
+        : effectiveMode === 'code'
+          ? codeHits.length
+          : effectiveMode === 'local'
+            ? localCodeHits.length
+            : matches.length;
     if (e.key === 'Escape') {
       onClose();
     } else if (e.key === 'ArrowDown') {
@@ -283,7 +330,13 @@ export function CommandPalette({
       setSelectedIndex((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (effectiveMode === 'code') {
+      if (effectiveMode === 'symbols') {
+        const hit = symbolHits[selectedIndex];
+        if (hit) {
+          onOpenLocalRepo(hit.repo_path);
+          onClose();
+        }
+      } else if (effectiveMode === 'code') {
         const hit = codeHits[selectedIndex];
         if (hit) {
           onOpenRepoFile(hit.repo_full_name, hit.path);
@@ -334,11 +387,13 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              effectiveMode === 'code'
-                ? 'Deep GitHub Code Search (e.g. "fn parse_issue repo:seanrobertwright/GitHelm")…'
-                : effectiveMode === 'local'
-                  ? 'Blood Native Local Code Search across all PC repos (e.g. "parse_githelm_deep_link")…'
-                  : 'Search repos, local folders, @username, owner/repo, code: <q>, or local: <q>…'
+              effectiveMode === 'symbols'
+                ? 'Blood Cross-Repo Symbol Index (e.g. #BloodWorker, #parse_diff, #LocalWorkshop)…'
+                : effectiveMode === 'code'
+                  ? 'Deep GitHub Code Search (e.g. "fn parse_issue repo:seanrobertwright/GitHelm")…'
+                  : effectiveMode === 'local'
+                    ? 'Blood Native Local Code Search across all PC repos (e.g. "parse_githelm_deep_link")…'
+                    : 'Search repos, local folders, #symbol, @user, owner/repo, code: <q>, or local: <q>…'
             }
             className="flex-1 bg-transparent text-sm text-[var(--gh-text)] placeholder-[var(--gh-subtle)] focus:outline-none"
           />
@@ -367,6 +422,17 @@ export function CommandPalette({
             </button>
             <button
               type="button"
+              onClick={() => setMode('symbols')}
+              className={`rounded px-2 py-0.5 font-semibold ${
+                effectiveMode === 'symbols'
+                  ? 'bg-[var(--gh-accent)] text-white'
+                  : 'text-[var(--gh-muted)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              #Sym
+            </button>
+            <button
+              type="button"
               onClick={() => setMode('code')}
               className={`rounded px-2 py-0.5 font-semibold ${
                 effectiveMode === 'code'
@@ -388,7 +454,63 @@ export function CommandPalette({
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2">
-          {effectiveMode === 'local' ? (
+          {effectiveMode === 'symbols' ? (
+            symbolLoading ? (
+              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                Blood symbol indexer scanning local repos for “{symbolQuery || '*'}”…
+              </div>
+            ) : symbolError ? (
+              <div className="p-4 text-center text-xs text-red-400">{symbolError}</div>
+            ) : symbolHits.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
+                No matching symbols for “{symbolQuery}” ({symbolFilesScanned} files scanned).
+              </div>
+            ) : (
+              <ul role="listbox" className="space-y-1">
+                {symbolHits.map((sym, idx) => {
+                  const active = idx === selectedIndex;
+                  return (
+                    <li
+                      key={`${sym.repo_path}:${sym.rel_path}:${sym.line_number}:${sym.name}:${idx}`}
+                      role="option"
+                      aria-selected={active}
+                    >
+                      <button
+                        type="button"
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={() => {
+                          onOpenLocalRepo(sym.repo_path);
+                          onClose();
+                        }}
+                        className={`flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left text-xs transition ${
+                          active
+                            ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                            : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="rounded border border-[var(--gh-accent-border)] bg-[var(--gh-canvas)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--gh-accent)]">
+                              {sym.kind}
+                            </span>
+                            <span className="truncate font-mono font-semibold text-[var(--gh-text)]">
+                              {sym.name}
+                            </span>
+                          </div>
+                          <span className="shrink-0 font-mono text-[10px] text-emerald-400">
+                            {sym.repo_name}/{sym.rel_path}:{sym.line_number}
+                          </span>
+                        </div>
+                        <pre className="truncate rounded bg-[var(--gh-canvas)] px-2 py-1 font-mono text-[10px] text-[var(--gh-subtle)]">
+                          {sym.signature}
+                        </pre>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : effectiveMode === 'local' ? (
             localCodeLoading ? (
               <div className="py-10 text-center text-xs text-[var(--gh-subtle)]">
                 Blood engine scanning local repositories for “{localCodeQuery}”…

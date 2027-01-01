@@ -30,6 +30,7 @@ import type {
   LocalRemoteItem,
   LocalRepoStatus,
   LocalStashEntry,
+  LocalSymbolSearchResponse,
   LocalTagItem,
   LocalWorktreeItem,
   MilestoneInfo,
@@ -524,6 +525,26 @@ export const api = {
       repoPath: opts?.repoPath ?? null,
       caseSensitive: opts?.caseSensitive ?? false,
       limit: opts?.limit ?? 50,
+    });
+  },
+
+  bloodSymbolSearch: async (
+    query: string,
+    opts?: { repoPath?: string; limit?: number },
+  ): Promise<LocalSymbolSearchResponse> => {
+    if (!isTauriRuntime()) {
+      return {
+        ok: true,
+        engine: 'browser-fallback',
+        files_scanned: 0,
+        symbols: [],
+        elapsed_ms: 0,
+      };
+    }
+    return call<LocalSymbolSearchResponse>('blood_symbol_search', {
+      query,
+      repoPath: opts?.repoPath ?? null,
+      limit: opts?.limit ?? 40,
     });
   },
 

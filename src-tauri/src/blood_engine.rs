@@ -1,13 +1,104 @@
 use crate::models::{
-    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, SearchCandidate, SearchHit,
-    SearchResponse,
+    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, LocalSymbolHit,
+    LocalSymbolSearchResponse, SearchCandidate, SearchHit, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Instant;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+
+struct BloodServeWorker {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl BloodServeWorker {
+    fn spawn(bin: &Path) -> Result<Self, String> {
+        let mut cmd = Command::new(bin);
+        cmd.arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+
+        let mut child = cmd.spawn().map_err(|e| format!("spawn blood serve failed: {e}"))?;
+        let stdin = child.stdin.take().ok_or("blood serve stdin unavailable")?;
+        let stdout = child.stdout.take().ok_or("blood serve stdout unavailable")?;
+        Ok(Self {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    async fn call(&mut self, cmd_name: &str, payload: &str) -> Result<String, String> {
+        let envelope = serde_json::json!({
+            "cmd": cmd_name,
+            "payload": payload,
+        });
+        let mut line = serde_json::to_string(&envelope).map_err(|e| e.to_string())?;
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("blood serve write failed: {e}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|e| format!("blood serve flush failed: {e}"))?;
+
+        let mut resp = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut resp)
+            .await
+            .map_err(|e| format!("blood serve read failed: {e}"))?;
+        if n == 0 {
+            return Err("blood serve EOF".to_string());
+        }
+        Ok(resp)
+    }
+}
+
+static SERVE_WORKER: OnceLock<Mutex<Option<BloodServeWorker>>> = OnceLock::new();
+
+pub async fn invoke_blood_serve(cmd_name: &str, payload: &str) -> Result<String, String> {
+    let bin = locate_blood_engine_binary().ok_or("blood engine binary not found")?;
+    let lock = SERVE_WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().await;
+
+    for attempt in 0..2 {
+        if guard.is_none() {
+            *guard = Some(BloodServeWorker::spawn(&bin)?);
+        }
+        if let Some(worker) = guard.as_mut() {
+            match worker.call(cmd_name, payload).await {
+                Ok(resp) => return Ok(resp),
+                Err(e) => {
+                    *guard = None;
+                    if attempt == 1 {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+    Err("blood serve exhausted retries".to_string())
+}
+
+#[derive(Debug, Serialize)]
+struct BloodSymbolQuery<'a> {
+    pub query: &'a str,
+    pub roots: &'a [String],
+    pub limit: u64,
+    pub max_depth: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BloodDiscoveredRepo {
@@ -73,6 +164,19 @@ pub async fn run_fuzzy_search(
     items: &[SearchCandidate],
 ) -> (SearchResponse, f64) {
     let started = Instant::now();
+    if let Ok(payload) = serde_json::to_string(&BloodSearchRequest {
+        query,
+        limit,
+        items,
+    }) {
+        if let Ok(raw) = invoke_blood_serve("search", &payload).await {
+            if let Ok(mut res) = serde_json::from_str::<SearchResponse>(&raw) {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                res.elapsed_ms = ms;
+                return (res, ms);
+            }
+        }
+    }
     if let Some(bin) = locate_blood_engine_binary() {
         if let Ok(mut res) = invoke_blood_search(&bin, query, limit, items).await {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -135,6 +239,15 @@ pub async fn scan_roots_with_blood(roots: &[String]) -> (Vec<BloodDiscoveredRepo
         return (Vec::new(), 0.0, locate_blood_engine_binary().is_some());
     }
 
+    if let Ok(payload) = serde_json::to_string(&serde_json::json!({ "roots": roots })) {
+        if let Ok(raw) = invoke_blood_serve("scan", &payload).await {
+            if let Ok(parsed) = serde_json::from_str::<BloodScanResponse>(&raw) {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                return (parsed.repos, ms, true);
+            }
+        }
+    }
+
     if let Some(bin) = locate_blood_engine_binary() {
         let mut cmd = Command::new(&bin);
         cmd.arg("scan");
@@ -161,6 +274,11 @@ pub async fn scan_roots_with_blood(roots: &[String]) -> (Vec<BloodDiscoveredRepo
 }
 
 pub async fn analyze_diff_with_blood(patch: &str) -> DiffStatsReport {
+    if let Ok(raw) = invoke_blood_serve("diff-stats", patch).await {
+        if let Ok(rep) = serde_json::from_str::<DiffStatsReport>(&raw) {
+            return rep;
+        }
+    }
     if let Some(bin) = locate_blood_engine_binary() {
         let mut cmd = Command::new(bin);
         cmd.arg("diff-stats")
@@ -571,6 +689,207 @@ pub fn fallback_rust_local_code_search(
         engine: "rust-fallback".to_string(),
         files_scanned,
         matches: hits,
+        elapsed_ms: 0.0,
+    }
+}
+
+pub async fn run_symbol_search(
+    query: &str,
+    roots: &[String],
+    limit: u64,
+) -> (LocalSymbolSearchResponse, f64) {
+    let started = Instant::now();
+    if roots.is_empty() {
+        return (
+            LocalSymbolSearchResponse {
+                ok: true,
+                engine: if locate_blood_engine_binary().is_some() {
+                    "blood-0.0.29".to_string()
+                } else {
+                    "rust-fallback".to_string()
+                },
+                files_scanned: 0,
+                symbols: Vec::new(),
+                elapsed_ms: 0.0,
+            },
+            0.0,
+        );
+    }
+
+    if let Ok(payload) = serde_json::to_string(&BloodSymbolQuery {
+        query,
+        roots,
+        limit: limit.clamp(1, 100),
+        max_depth: 6,
+    }) {
+        if let Ok(raw) = invoke_blood_serve("symbols", &payload).await {
+            if let Ok(mut res) = serde_json::from_str::<LocalSymbolSearchResponse>(&raw) {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                res.elapsed_ms = ms;
+                return (res, ms);
+            }
+        }
+    }
+
+    let mut res = fallback_symbol_search(query, roots, limit);
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    res.elapsed_ms = ms;
+    (res, ms)
+}
+
+pub fn fallback_symbol_search(
+    query: &str,
+    roots: &[String],
+    limit: u64,
+) -> LocalSymbolSearchResponse {
+    let needle = query.trim().to_ascii_lowercase();
+    let cap = limit.clamp(1, 100) as usize;
+    let mut files_scanned = 0u64;
+    let mut hits: Vec<LocalSymbolHit> = Vec::new();
+
+    fn extract_line_symbol(line: &str) -> Option<(&'static str, String)> {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with('*') {
+            return None;
+        }
+        let rest = t
+            .strip_prefix("export default ")
+            .or_else(|| t.strip_prefix("export async "))
+            .or_else(|| t.strip_prefix("export "))
+            .or_else(|| t.strip_prefix("pub async "))
+            .or_else(|| t.strip_prefix("pub "))
+            .or_else(|| t.strip_prefix("priv "))
+            .or_else(|| t.strip_prefix("async "))
+            .unwrap_or(t);
+        let prefixes: [(&str, &'static str); 10] = [
+            ("fn ", "fn"),
+            ("function ", "fn"),
+            ("def ", "fn"),
+            ("func ", "fn"),
+            ("struct ", "struct"),
+            ("enum ", "enum"),
+            ("trait ", "trait"),
+            ("interface ", "interface"),
+            ("class ", "class"),
+            ("type ", "type"),
+        ];
+        for (pfx, kind) in prefixes {
+            if let Some(after) = rest.strip_prefix(pfx) {
+                let ident: String = after
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !ident.is_empty() {
+                    return Some((kind, ident));
+                }
+            }
+        }
+        None
+    }
+
+    fn walk_syms(
+        dir: &Path,
+        repo_name: &str,
+        repo_path: &Path,
+        needle: &str,
+        depth: usize,
+        cap: usize,
+        files_scanned: &mut u64,
+        hits: &mut Vec<LocalSymbolHit>,
+    ) {
+        if depth > 6 || hits.len() >= cap {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if hits.len() >= cap {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name.starts_with('.')
+                    || matches!(
+                        name.as_str(),
+                        "node_modules" | "target" | "dist" | "build" | "vendor" | "__pycache__"
+                    )
+                {
+                    continue;
+                }
+                let (next_name, next_repo) = if depth == 0 && p.join(".git").join("HEAD").is_file()
+                {
+                    (name.as_str(), p.as_path())
+                } else {
+                    (repo_name, repo_path)
+                };
+                walk_syms(&p, next_name, next_repo, needle, depth + 1, cap, files_scanned, hits);
+            } else if p.is_file() {
+                let lo = name.to_ascii_lowercase();
+                if !(lo.ends_with(".blood")
+                    || lo.ends_with(".rs")
+                    || lo.ends_with(".ts")
+                    || lo.ends_with(".tsx")
+                    || lo.ends_with(".js")
+                    || lo.ends_with(".jsx")
+                    || lo.ends_with(".py")
+                    || lo.ends_with(".go"))
+                {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                *files_scanned += 1;
+                let rel = p
+                    .strip_prefix(repo_path)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for (idx, line) in text.lines().enumerate() {
+                    if hits.len() >= cap {
+                        break;
+                    }
+                    if let Some((kind, sym_name)) = extract_line_symbol(line) {
+                        if needle.is_empty() || sym_name.to_ascii_lowercase().contains(needle) {
+                            hits.push(LocalSymbolHit {
+                                repo_name: repo_name.to_string(),
+                                repo_path: repo_path.to_string_lossy().to_string(),
+                                rel_path: rel.clone(),
+                                line_number: (idx + 1) as u64,
+                                kind: kind.to_string(),
+                                name: sym_name,
+                                signature: line.trim().chars().take(160).collect(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for root in roots {
+        if hits.len() >= cap {
+            break;
+        }
+        let rp = Path::new(root);
+        if !rp.is_dir() {
+            continue;
+        }
+        let rname = rp
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.clone());
+        walk_syms(rp, &rname, rp, &needle, 0, cap, &mut files_scanned, &mut hits);
+    }
+
+    LocalSymbolSearchResponse {
+        ok: true,
+        engine: "rust-fallback".to_string(),
+        files_scanned,
+        symbols: hits,
         elapsed_ms: 0.0,
     }
 }

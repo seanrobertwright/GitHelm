@@ -174,6 +174,11 @@ describe('IPC browser-mode fallbacks', () => {
     expect(localGrep.ok).toBe(true);
     expect(localGrep.engine).toBe('browser-fallback');
     expect(localGrep.matches).toEqual([]);
+
+    const symSearch = await api.bloodSymbolSearch('BloodWorker');
+    expect(symSearch.ok).toBe(true);
+    expect(symSearch.engine).toBe('browser-fallback');
+    expect(symSearch.symbols).toEqual([]);
   });
 
   it('rejects Tauri-only backend commands cleanly when running outside Tauri', async () => {

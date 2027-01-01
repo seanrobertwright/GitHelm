@@ -23,7 +23,8 @@
 | **Wave 8** | `SHIPPED` (`v0.3.0`) | #14, #15, #16 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
 | **Wave 9.1** | `SHIPPED` (`v0.3.0`) | `c683dd5` (#19) | Git Worktree Manager (1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls |
 | **Wave 9.2** | `ON MAIN (UNRELEASED)` | `63aa4fb` (#22) | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
-| **Wave 10** | `ON MAIN (UNRELEASED)` | — | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
+| **Wave 10** | `ON MAIN (UNRELEASED)` | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
+| **Wave 11** | `ON MAIN (UNRELEASED)` | — | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
 
 ---
 
@@ -106,7 +107,7 @@ Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-r
 - **Actions Secrets & Variables Manager:** View, add, update, and delete repo/environment Actions variables and encrypted secrets (libsodium sealed-box encryption in Rust) without opening browser Settings.
 - **Multi-Repo Batch Ops:** Run `git fetch`, status audit, or label/topic updates across an entire `Git-It` collection or local workspace root.
 
-### Wave 11 (`NEXT`) — Blood Native Core Expansion & Rust/TS Replacement
+### Wave 11 (`ON MAIN`) — Blood Native Core Expansion & Rust/TS Replacement
 **Goal:** Shift CPU-bound parsing, indexing, diffing, and classification out of Rust/TypeScript into native **Blood (`engine/`)** modules — keeping Tauri/Rust strictly as the thin OS, HTTP, and credential host while making Blood the true computational core of GitHelm.
 
 #### Slice 11.1 — Persistent Blood NDJSON Engine (`githelm-engine serve`)
