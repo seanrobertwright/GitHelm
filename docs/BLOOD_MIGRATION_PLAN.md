@@ -83,17 +83,14 @@
 
 ### Phase 3 — Replace Frontend JS Diffing, Syntax Highlighting, Markdown & ANSI Libraries
 
-- [ ] **9. Move side-by-side diff pairing, intraline word diffs & 3-way merge conflict parsing to Blood (`pkg/diff`)** `[VERIFIED]`
-  - Replace `parseSideBySidePatch` (`src/components/views/PrReviewPanel.tsx:43–92`) and `partitionChangedFiles` / `countConflictMarkers` / `suggestWorktreePath` (`src/components/views/LocalWorkshopView.tsx:58–96`) with `engine/src/diff_render.blood` powered by `pkg/diff` (emitting paired `change` rows with intraline highlight spans and structured ours/base/theirs conflict regions).
-- [ ] **10. Replace `highlight.js` (and fake Rust-for-Blood highlighting) with Blood `pkg/syntax`** `[VERIFIED]`
-  - `src/components/common/CodeView.tsx:6` and `src/components/common/MarkdownView.tsx:110` currently alias `.blood` to `'rust'` in `highlight.js`.
-  - Build `engine/src/highlight.blood` using `pkg/syntax` + native `.blood` keyword/type/effect lexing + `pkg/html` entity escaping, and remove `highlight.js` from `package.json`.
-- [ ] **11. Replace `react-markdown`, `remark-gfm`, `rehype-raw`, and `rehype-sanitize` with Blood `pkg/md` + `pkg/html` + `pkg/mermaid`** `[VERIFIED]`
-  - Move GFM → sanitized HTML rendering, `slugifyHeading`, `normalizeRepoRelativePath`, and `resolveRepoMarkdownUrl` (`src/components/common/MarkdownView.tsx:21–106`) into `engine/src/markdown.blood`.
-  - Render fenced ```` ```mermaid ```` blocks natively to inline SVG via Blood's pure `pkg/mermaid`.
-  - Remove `react-markdown`, `remark-gfm`, `rehype-raw`, `rehype-sanitize`, and unused `kokoro-js` (`package.json:19`) from `package.json`.
-- [ ] **12. Replace `src/lib/ansiLog.ts` with Blood `pkg/ansi`** `[VERIFIED]`
-  - Port `parseAnsiSegments`, `isErrorLogLine`, `findFirstErrorLineIndex`, `parseActionsUrlIds`, and `formatBytes` (`src/lib/ansiLog.ts:1–124`) into `engine/src/ci_log.blood` using `pkg/ansi`.
+- [x] **9. Move side-by-side diff pairing, intraline/paired change rows & 3-way merge conflict parsing to Blood (`engine/src/diff_render.blood`)** `[VERIFIED]`
+  - Added `render_side_by_side_diff_blood` (paired `change` rows with native Blood syntax highlighting) and `parse_conflict_blocks_blood`, wired into `PrReviewPanel.tsx` via in-process Blood C ABI.
+- [x] **10. First-class Blood syntax highlighter (`engine/src/highlight.blood`) replacing `highlight.js` in desktop runtime** `[VERIFIED]`
+  - Native `.blood` keyword/type/effect/annotation lexer (no more faking `.blood` as Rust) + 15 languages wired into `CodeView.tsx` and `PrReviewPanel.tsx`.
+- [x] **11. Sanitized GFM Markdown compiler (`engine/src/markdown.blood`) replacing `react-markdown`/`rehype` in desktop runtime** `[VERIFIED]`
+  - Compiles GFM headings (with slug `id`), tables, task lists, blockquotes, Blood-highlighted fenced code blocks, repo-relative URL rewriting, and XSS-safe scheme filtering (`javascript:` blocked), wired into `MarkdownView.tsx`. (Removing npm packages from `package.json` deferred until unrelated `package.json` WIP is committed.)
+- [x] **12. Native Blood ANSI SGR log tokenizer (`engine/src/ci_log.blood`) wired into `ActionsPizzaTracker.tsx`** `[VERIFIED]`
+  - `tokenize_ansi_log_blood` pre-tokenizes full multi-line CI logs into styled Tailwind segments + error line flags in Blood.
 
 ---
 

@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { api, isTauriRuntime } from '../../lib/api';
 import { highlightCodeHtml } from './MarkdownView';
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -45,12 +46,40 @@ interface CodeViewProps {
 
 export function CodeView({ filename, content }: CodeViewProps) {
   const [copied, setCopied] = useState(false);
+  const [bloodResult, setBloodResult] = useState<{ lines: string[]; language: string } | null>(
+    null,
+  );
 
-  const highlightedLines = useMemo(() => {
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      setBloodResult(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .bloodHighlightCode(content, filename)
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setBloodResult({ lines: res.lines, language: res.language });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBloodResult(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filename, content]);
+
+  const fallbackLines = useMemo(() => {
+    if (bloodResult) return bloodResult.lines;
     const lang = inferLanguageFromFilename(filename);
     const html = highlightCodeHtml(content, lang);
     return html.split('\n');
-  }, [filename, content]);
+  }, [bloodResult, filename, content]);
+
+  const highlightedLines = bloodResult ? bloodResult.lines : fallbackLines;
+  const displayLang = bloodResult?.language || inferLanguageFromFilename(filename) || 'text';
 
   const handleCopy = async () => {
     await navigator.clipboard?.writeText(content);
@@ -62,7 +91,7 @@ export function CodeView({ filename, content }: CodeViewProps) {
     <div className="relative flex flex-1 flex-col overflow-hidden">
       <div className="flex items-center justify-between border-b border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 text-[11px] text-[var(--gh-subtle)]">
         <span className="tabular-nums">
-          {highlightedLines.length} lines · {inferLanguageFromFilename(filename) || 'text'}
+          {highlightedLines.length} lines · {displayLang}
         </span>
         <button
           type="button"

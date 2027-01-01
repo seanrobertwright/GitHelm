@@ -16,7 +16,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { api, openExternalUrl } from '../../lib/api';
+import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
 import { parseActionsUrlIds } from '../../lib/ansiLog';
 import type { IssueItem, PrBundle, PrFileDiff } from '../../types';
 import { MarkdownView, highlightCodeHtml } from '../common/MarkdownView';
@@ -36,8 +36,10 @@ interface PrReviewPanelProps {
 interface ParsedSideRow {
   leftNum: number | null;
   leftText: string;
+  leftHtml?: string;
   rightNum: number | null;
   rightText: string;
+  rightHtml?: string;
   kind: 'ctx' | 'add' | 'del' | 'change' | 'hunk';
 }
 
@@ -118,6 +120,38 @@ export function PrReviewPanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [createPrOpen, setCreatePrOpen] = useState(false);
+  const [bloodSideRows, setBloodSideRows] = useState<ParsedSideRow[] | null>(null);
+
+  useEffect(() => {
+    if (!selectedFile || !isTauriRuntime()) {
+      setBloodSideRows(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .bloodRenderSideBySideDiff(selectedFile.patch, selectedFile.filename)
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setBloodSideRows(
+            res.rows.map((r) => ({
+              leftNum: r.left_num,
+              leftText: r.left_text,
+              leftHtml: r.left_html,
+              rightNum: r.right_num,
+              rightText: r.right_text,
+              rightHtml: r.right_html,
+              kind: r.kind,
+            })),
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBloodSideRows(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFile?.filename, selectedFile?.patch]);
 
   const loadList = () => {
     api
@@ -184,7 +218,7 @@ export function PrReviewPanel({
     }
   };
 
-  const sideRows = selectedFile ? parseSideBySidePatch(selectedFile.patch) : [];
+  const sideRows = bloodSideRows ?? (selectedFile ? parseSideBySidePatch(selectedFile.patch) : []);
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -724,15 +758,18 @@ export function PrReviewPanel({
                           </td>
                           <td
                             className={`hljs w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
-                              row.kind === 'del' ? 'bg-red-500/15' : ''
+                              row.kind === 'del' || row.kind === 'change' ? 'bg-red-500/15' : ''
                             }`}
                             dangerouslySetInnerHTML={{
-                              __html: row.leftText
-                                ? highlightCodeHtml(
-                                    row.leftText,
-                                    inferLanguageFromFilename(selectedFile.filename),
-                                  )
-                                : ' ',
+                              __html:
+                                row.leftHtml !== undefined
+                                  ? row.leftHtml || ' '
+                                  : row.leftText
+                                    ? highlightCodeHtml(
+                                        row.leftText,
+                                        inferLanguageFromFilename(selectedFile.filename),
+                                      )
+                                    : ' ',
                             }}
                           />
                           <td className="tabular-nums w-10 select-none border-l border-[var(--gh-border)] px-2 text-right text-[10px] text-[var(--gh-subtle)]">
@@ -753,15 +790,18 @@ export function PrReviewPanel({
                           </td>
                           <td
                             className={`hljs w-1/2 whitespace-pre-wrap px-2 py-0.5 ${
-                              row.kind === 'add' ? 'bg-emerald-500/15' : ''
+                              row.kind === 'add' || row.kind === 'change' ? 'bg-emerald-500/15' : ''
                             }`}
                             dangerouslySetInnerHTML={{
-                              __html: row.rightText
-                                ? highlightCodeHtml(
-                                    row.rightText,
-                                    inferLanguageFromFilename(selectedFile.filename),
-                                  )
-                                : ' ',
+                              __html:
+                                row.rightHtml !== undefined
+                                  ? row.rightHtml || ' '
+                                  : row.rightText
+                                    ? highlightCodeHtml(
+                                        row.rightText,
+                                        inferLanguageFromFilename(selectedFile.filename),
+                                      )
+                                    : ' ',
                             }}
                           />
                         </tr>

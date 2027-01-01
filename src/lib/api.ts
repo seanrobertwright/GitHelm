@@ -705,4 +705,62 @@ export const api = {
       addTopics,
       removeTopics,
     }),
+
+  bloodHighlightCode: (code: string, filename?: string, lang?: string) =>
+    call<{ ok: boolean; engine: string; language: string; html: string; lines: string[] }>(
+      'blood_highlight_code',
+      { code, filename: filename ?? null, lang: lang ?? null },
+    ),
+  bloodRenderSideBySideDiff: (patch: string, filename?: string) =>
+    call<{
+      ok: boolean;
+      engine: string;
+      language: string;
+      rows: Array<{
+        left_num: number | null;
+        left_text: string;
+        left_html: string;
+        right_num: number | null;
+        right_text: string;
+        right_html: string;
+        kind: 'ctx' | 'add' | 'del' | 'change' | 'hunk';
+      }>;
+    }>('blood_render_side_by_side_diff', { patch, filename: filename ?? null }),
+  bloodParseConflictBlocks: (text: string) =>
+    call<{
+      ok: boolean;
+      engine: string;
+      conflict_count: number;
+      blocks: Array<{
+        start_line: number;
+        sep_line: number;
+        end_line: number;
+        ours_label: string;
+        theirs_label: string;
+        ours_lines: string[];
+        theirs_lines: string[];
+      }>;
+    }>('blood_parse_conflict_blocks', { text }),
+  bloodRenderMarkdown: (
+    content: string,
+    ctx?: { owner?: string; repo?: string; branch?: string; filePath?: string },
+  ) =>
+    call<{ ok: boolean; engine: string; html: string }>('blood_render_markdown', {
+      content,
+      owner: ctx?.owner ?? null,
+      repo: ctx?.repo ?? null,
+      branch: ctx?.branch ?? null,
+      filePath: ctx?.filePath ?? null,
+    }),
+  bloodTokenizeAnsiLog: (rawLog: string) =>
+    call<{
+      ok: boolean;
+      engine: string;
+      first_error_index: number | null;
+      lines: Array<{
+        line_number: number;
+        is_error: boolean;
+        segments: Array<{ text: string; class_name: string }>;
+      }>;
+    }>('blood_tokenize_ansi_log', { rawLog }),
 };
