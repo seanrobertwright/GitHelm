@@ -779,7 +779,15 @@ export function RepoWorkspaceView({
               </div>
             ) : /\.mdx?$/i.test(openFile.name) && !showRawMarkdown ? (
               <div className="max-h-[65vh] overflow-auto p-5">
-                <MarkdownView content={openFile.content} />
+                <MarkdownView
+                  content={openFile.content}
+                  repoContext={{
+                    owner,
+                    repo,
+                    branch: selectedRef || summary?.default_branch || 'main',
+                    filePath: openFile.path,
+                  }}
+                />
               </div>
             ) : (
               <CodeView filename={openFile.name} content={openFile.content} />

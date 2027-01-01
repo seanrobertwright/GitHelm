@@ -238,6 +238,26 @@ html.light .hljs-property {
   margin: 1.25em 0;
 }
 .gh-markdown img {
+  display: inline-block;
   max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+  border-radius: 6px;
+}
+.gh-markdown [align="center"] {
+  text-align: center;
+}
+.gh-markdown [align="right"] {
+  text-align: right;
+}
+.gh-markdown details {
+  margin: 0.75em 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--gh-border);
   border-radius: 8px;
+  background: var(--gh-panel);
+}
+.gh-markdown summary {
+  cursor: pointer;
+  font-weight: 600;
 }
