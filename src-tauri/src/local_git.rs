@@ -1,10 +1,12 @@
 use crate::blood_engine::scan_roots_with_blood;
 use crate::models::{
-    LocalCommitItem, LocalFileChange, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
-    LocalTagItem, LocalWorktreeItem,
+    LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalFileHunksResponse,
+    LocalRebaseCommitItem, LocalRebaseState, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
+    LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
@@ -723,4 +725,538 @@ pub async fn open_in_external_tool(repo_path: &str, tool: &str) -> Result<(), St
     };
     cmd.spawn().map_err(|e| format!("Could not launch {tool}: {e}"))?;
     Ok(())
+}
+
+async fn run_git_with_stdin(
+    repo_path: &str,
+    args: &[&str],
+    stdin_data: &str,
+) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_path)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let mut child = cmd.spawn().map_err(|e| format!("git failed to spawn: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_data.as_bytes())
+            .await
+            .map_err(|e| format!("failed writing patch to git stdin: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("git failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+fn parse_hunk_range(token: &str) -> (u32, u32) {
+    let trimmed = token.trim_start_matches(['-', '+']);
+    if let Some((start, count)) = trimmed.split_once(',') {
+        (start.parse().unwrap_or(0), count.parse().unwrap_or(0))
+    } else {
+        (trimmed.parse().unwrap_or(0), 1)
+    }
+}
+
+fn parse_hunk_header(header: &str) -> (u32, u32, u32, u32) {
+    let mut parts = header.split_whitespace();
+    let _at = parts.next();
+    let old_tok = parts.next().unwrap_or("-0,0");
+    let new_tok = parts.next().unwrap_or("+0,0");
+    let (old_start, old_lines) = parse_hunk_range(old_tok);
+    let (new_start, new_lines) = parse_hunk_range(new_tok);
+    (old_start, old_lines, new_start, new_lines)
+}
+
+pub fn parse_diff_hunks(raw_diff: &str) -> Vec<LocalDiffHunk> {
+    if raw_diff.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let mut file_header_lines: Vec<&str> = Vec::new();
+    let mut hunks: Vec<LocalDiffHunk> = Vec::new();
+    let mut current_header: Option<String> = None;
+    let mut current_lines: Vec<String> = Vec::new();
+    let mut in_hunks = false;
+
+    let flush_hunk = |hunks: &mut Vec<LocalDiffHunk>,
+                      file_header: &[&str],
+                      header: Option<String>,
+                      lines: &mut Vec<String>| {
+        if let Some(hdr) = header {
+            let (old_start, old_lines, new_start, new_lines) = parse_hunk_header(&hdr);
+            let mut additions = 0usize;
+            let mut deletions = 0usize;
+            for l in lines.iter().skip(1) {
+                if l.starts_with('+') && !l.starts_with("+++") {
+                    additions += 1;
+                } else if l.starts_with('-') && !l.starts_with("---") {
+                    deletions += 1;
+                }
+            }
+            let mut patch = String::new();
+            for fh in file_header {
+                patch.push_str(fh);
+                patch.push('\n');
+            }
+            for hl in lines.iter() {
+                patch.push_str(hl);
+                patch.push('\n');
+            }
+            let index = hunks.len();
+            hunks.push(LocalDiffHunk {
+                index,
+                header: hdr,
+                old_start,
+                old_lines,
+                new_start,
+                new_lines,
+                additions,
+                deletions,
+                lines: std::mem::take(lines),
+                patch,
+            });
+        }
+    };
+
+    for line in raw_diff.lines() {
+        if line.starts_with("@@ ") {
+            if in_hunks {
+                flush_hunk(
+                    &mut hunks,
+                    &file_header_lines,
+                    current_header.take(),
+                    &mut current_lines,
+                );
+            }
+            in_hunks = true;
+            current_header = Some(line.to_string());
+            current_lines.push(line.to_string());
+        } else if !in_hunks {
+            file_header_lines.push(line);
+        } else {
+            current_lines.push(line.to_string());
+        }
+    }
+
+    if in_hunks {
+        flush_hunk(
+            &mut hunks,
+            &file_header_lines,
+            current_header.take(),
+            &mut current_lines,
+        );
+    }
+
+    hunks
+}
+
+pub async fn get_local_file_hunks(
+    repo_path: &str,
+    file_path: &str,
+) -> Result<LocalFileHunksResponse, String> {
+    let unstaged_raw = run_git(repo_path, &["diff", "-U3", "--", file_path])
+        .await
+        .unwrap_or_default();
+    let staged_raw = run_git(repo_path, &["diff", "--cached", "-U3", "--", file_path])
+        .await
+        .unwrap_or_default();
+
+    Ok(LocalFileHunksResponse {
+        file_path: file_path.to_string(),
+        unstaged: parse_diff_hunks(&unstaged_raw),
+        staged: parse_diff_hunks(&staged_raw),
+    })
+}
+
+pub async fn apply_local_hunk(
+    repo_path: &str,
+    patch: &str,
+    mode: &str,
+) -> Result<String, String> {
+    if patch.trim().is_empty() {
+        return Err("Empty hunk patch.".to_string());
+    }
+    let (args, label): (&[&str], &str) = match mode {
+        "stage" => (&["apply", "--cached", "-"], "Staged hunk"),
+        "unstage" => (&["apply", "--cached", "-R", "-"], "Unstaged hunk"),
+        "discard" => (&["apply", "-R", "-"], "Discarded hunk"),
+        _ => return Err(format!("Unsupported hunk mode: {mode}")),
+    };
+    run_git_with_stdin(repo_path, args, patch).await?;
+    Ok(label.to_string())
+}
+
+pub fn format_rebase_todo(entries: &[RebasePlanEntry]) -> Result<String, String> {
+    if entries.is_empty() {
+        return Err("Rebase plan is empty.".to_string());
+    }
+    let mut lines = Vec::with_capacity(entries.len());
+    let mut saw_kept_commit = false;
+
+    for entry in entries {
+        let sha = entry.sha.trim();
+        if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("Invalid commit hash in rebase plan: {sha}"));
+        }
+        let action = entry.action.trim();
+        match action {
+            "pick" | "reword" => {
+                if action == "reword"
+                    && entry
+                        .new_message
+                        .as_deref()
+                        .map(|m| m.trim().is_empty())
+                        .unwrap_or(true)
+                {
+                    return Err(format!(
+                        "Commit {} marked as 'reword' requires a non-empty commit message.",
+                        &sha[..sha.len().min(7)]
+                    ));
+                }
+                saw_kept_commit = true;
+            }
+            "squash" | "fixup" => {
+                if !saw_kept_commit {
+                    return Err(format!(
+                        "Cannot '{}' the first kept commit ({}). Pick or reword a parent commit above it.",
+                        action,
+                        &sha[..sha.len().min(7)]
+                    ));
+                }
+            }
+            "drop" => {}
+            _ => return Err(format!("Unsupported rebase action: {action}")),
+        }
+        lines.push(format!("{action} {sha}"));
+    }
+
+    Ok(format!("{}\n", lines.join("\n")))
+}
+
+fn parse_rebase_commits(raw: &str) -> Vec<LocalRebaseCommitItem> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split('\x1f').collect();
+            if parts.len() < 5 {
+                return None;
+            }
+            Some(LocalRebaseCommitItem {
+                sha: parts[0].to_string(),
+                short_sha: parts[1].to_string(),
+                summary: parts[2].to_string(),
+                author: parts[3].to_string(),
+                relative_time: parts[4].to_string(),
+            })
+        })
+        .collect()
+}
+
+fn to_posix_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+async fn resolve_git_dir(repo_path: &str) -> Result<PathBuf, String> {
+    let raw = run_git(repo_path, &["rev-parse", "--git-dir"]).await?;
+    let trimmed = raw.trim();
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Ok(Path::new(repo_path).join(p))
+    }
+}
+
+pub async fn get_rebase_state(
+    repo_path: &str,
+    limit: Option<usize>,
+) -> Result<LocalRebaseState, String> {
+    let git_dir = resolve_git_dir(repo_path).await?;
+    let rebase_merge = git_dir.join("rebase-merge");
+    let rebase_apply = git_dir.join("rebase-apply");
+    let active_dir = if rebase_merge.is_dir() {
+        Some(rebase_merge)
+    } else if rebase_apply.is_dir() {
+        Some(rebase_apply)
+    } else {
+        None
+    };
+
+    let status_raw = run_git(repo_path, &["status", "--porcelain=v1", "-b"])
+        .await
+        .unwrap_or_default();
+    let (_, _, changed_files) = parse_porcelain_status(&status_raw);
+    let conflicted_files: Vec<String> = changed_files
+        .into_iter()
+        .filter(|f| f.status == "Conflicted")
+        .map(|f| f.path)
+        .collect();
+
+    if let Some(dir) = active_dir {
+        let current_step = std::fs::read_to_string(dir.join("msgnum"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let total_steps = std::fs::read_to_string(dir.join("end"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let stopped_sha = std::fs::read_to_string(dir.join("stopped-sha"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let onto = std::fs::read_to_string(dir.join("onto"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        return Ok(LocalRebaseState {
+            in_progress: true,
+            current_step,
+            total_steps,
+            stopped_sha,
+            onto,
+            conflicted_files,
+            upstream_ref: None,
+            base_commit: None,
+            commits: Vec::new(),
+        });
+    }
+
+    let max_commits = limit.unwrap_or(15).clamp(1, 50);
+    let upstream_ref = run_git(
+        repo_path,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .await
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+
+    let fmt = "%H%x1f%h%x1f%s%x1f%an%x1f%ar";
+    let (base_commit, log_raw) = if let Some(ref up) = upstream_ref {
+        if let Ok(mb) = run_git(repo_path, &["merge-base", "HEAD", up]).await {
+            let base = mb.trim().to_string();
+            let range = format!("{base}..HEAD");
+            let raw = run_git(
+                repo_path,
+                &["log", "--reverse", &format!("--pretty=format:{fmt}"), &range],
+            )
+            .await
+            .unwrap_or_default();
+            (Some(base), raw)
+        } else {
+            (None, String::new())
+        }
+    } else {
+        // No upstream tracking branch: show up to `max_commits` recent local commits
+        let count_arg = format!("-n{max_commits}");
+        let raw = run_git(
+            repo_path,
+            &["log", "--reverse", &count_arg, &format!("--pretty=format:{fmt}")],
+        )
+        .await
+        .unwrap_or_default();
+        let commits_preview = parse_rebase_commits(&raw);
+        let base = if let Some(first) = commits_preview.first() {
+            run_git(repo_path, &["rev-parse", &format!("{}^", first.sha)])
+                .await
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        (base, raw)
+    };
+
+    let commits = parse_rebase_commits(&log_raw);
+
+    Ok(LocalRebaseState {
+        in_progress: false,
+        current_step: 0,
+        total_steps: 0,
+        stopped_sha: None,
+        onto: None,
+        conflicted_files,
+        upstream_ref,
+        base_commit,
+        commits,
+    })
+}
+
+pub async fn start_interactive_rebase(
+    repo_path: &str,
+    base_commit: Option<&str>,
+    entries: &[RebasePlanEntry],
+) -> Result<String, String> {
+    let todo_content = format_rebase_todo(entries)?;
+
+    let unique = format!(
+        "githelm-rebase-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let temp_dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&temp_dir)
+        .map_err(|e| format!("Failed creating temp rebase dir: {e}"))?;
+
+    let todo_file = temp_dir.join("git-rebase-todo");
+    std::fs::write(&todo_file, &todo_content)
+        .map_err(|e| format!("Failed writing rebase todo: {e}"))?;
+
+    // Build ordered editor message queue for reword & squash blocks
+    let mut editor_messages: Vec<Option<String>> = Vec::new();
+    let mut idx = 0usize;
+    while idx < entries.len() {
+        let act = entries[idx].action.trim();
+        if act == "reword" {
+            editor_messages.push(entries[idx].new_message.clone());
+            idx += 1;
+        } else if act == "squash" {
+            let mut custom_msg: Option<String> = None;
+            while idx < entries.len()
+                && (entries[idx].action.trim() == "squash"
+                    || entries[idx].action.trim() == "fixup")
+            {
+                if entries[idx].action.trim() == "squash" {
+                    if let Some(m) = entries[idx].new_message.as_deref() {
+                        if !m.trim().is_empty() {
+                            custom_msg = Some(m.trim().to_string());
+                        }
+                    }
+                }
+                idx += 1;
+            }
+            editor_messages.push(custom_msg);
+        } else {
+            idx += 1;
+        }
+    }
+
+    let has_custom_messages = editor_messages.iter().any(|m| m.is_some());
+    let editor_cmd = if has_custom_messages {
+        for (i, msg) in editor_messages.iter().enumerate() {
+            if let Some(text) = msg {
+                let msg_path = temp_dir.join(format!("msg-{i}.txt"));
+                std::fs::write(&msg_path, format!("{text}\n"))
+                    .map_err(|e| format!("Failed writing rebase message: {e}"))?;
+            }
+        }
+        let counter_file = temp_dir.join("counter.txt");
+        std::fs::write(&counter_file, "0")
+            .map_err(|e| format!("Failed writing rebase counter: {e}"))?;
+
+        let script_path = temp_dir.join("editor.sh");
+        let dir_posix = to_posix_path(&temp_dir);
+        let script = format!(
+            "#!/bin/sh\n\
+            IDX=$(cat \"{dir_posix}/counter.txt\")\n\
+            NEXT=$((IDX + 1))\n\
+            printf \"%s\" \"$NEXT\" > \"{dir_posix}/counter.txt\"\n\
+            if [ -f \"{dir_posix}/msg-$IDX.txt\" ]; then\n\
+              cp \"{dir_posix}/msg-$IDX.txt\" \"$1\"\n\
+            fi\n"
+        );
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Failed writing rebase editor script: {e}"))?;
+        format!("sh \"{}\"", to_posix_path(&script_path))
+    } else {
+        "true".to_string()
+    };
+
+    let seq_editor = format!("cp \"{}\"", to_posix_path(&todo_file));
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_path)
+        .arg("rebase")
+        .arg("-i");
+    if let Some(base) = base_commit.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg(base);
+    } else {
+        cmd.arg("--root");
+    }
+    cmd.env("GIT_SEQUENCE_EDITOR", &seq_editor)
+        .env("GIT_EDITOR", &editor_cmd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd.output().await.map_err(|e| format!("git rebase failed: {e}"));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let out = out?;
+    if out.status.success() {
+        Ok("Interactive rebase completed cleanly.".to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let combined = if !stderr.is_empty() { stderr } else { stdout };
+        // Check if rebase paused for conflicts (recoverable via Continue/Skip/Abort)
+        if let Ok(state) = get_rebase_state(repo_path, Some(1)).await {
+            if state.in_progress {
+                return Ok(format!(
+                    "Rebase paused at step {}/{} — resolve conflicts, then click Continue or Abort.",
+                    state.current_step, state.total_steps
+                ));
+            }
+        }
+        Err(combined)
+    }
+}
+
+pub async fn continue_rebase(repo_path: &str) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_path)
+        .args(["rebase", "--continue"])
+        .env("GIT_EDITOR", "true")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git rebase --continue failed: {e}"))?;
+    if out.status.success() {
+        Ok("Rebase continued cleanly.".to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+pub async fn abort_rebase(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["rebase", "--abort"]).await?;
+    Ok("Rebase aborted and branch restored.".to_string())
+}
+
+pub async fn skip_rebase(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["rebase", "--skip"]).await?;
+    Ok("Skipped conflicting commit in rebase.".to_string())
 }
