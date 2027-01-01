@@ -22,7 +22,8 @@
 | **Wave 7** | `SHIPPED` (`v0.3.0`) | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
 | **Wave 8** | `SHIPPED` (`v0.3.0`) | #14, #15, #16 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
 | **Wave 9.1** | `SHIPPED` (`v0.3.0`) | `c683dd5` (#19) | Git Worktree Manager (1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls |
-| **Wave 9.2** | `ON MAIN (UNRELEASED)` | — | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
+| **Wave 9.2** | `ON MAIN (UNRELEASED)` | `63aa4fb` (#22) | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
+| **Wave 10** | `ON MAIN (UNRELEASED)` | — | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
 
 ---
 
@@ -100,12 +101,12 @@ Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-r
   - Stage, unstage, or discard individual diff hunks (`git apply --cached`) instead of whole files.
   - Visual squash, reword, reorder, and drop for unpushed local commits with safe abort/continue recovery.
 
-### Wave 10 (`NEXT`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
+### Wave 10 (`ON MAIN`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
 - **Security & Dependabot Command View:** Triage Dependabot alerts, Secret Scanning alerts, and Code Scanning findings alongside PRs; 1-click dismiss/reopen with reason.
 - **Actions Secrets & Variables Manager:** View, add, update, and delete repo/environment Actions variables and encrypted secrets (libsodium sealed-box encryption in Rust) without opening browser Settings.
 - **Multi-Repo Batch Ops:** Run `git fetch`, status audit, or label/topic updates across an entire `Git-It` collection or local workspace root.
 
-### Wave 11 (`PLANNED`) — Blood Native Core Expansion & Rust/TS Replacement
+### Wave 11 (`NEXT`) — Blood Native Core Expansion & Rust/TS Replacement
 **Goal:** Shift CPU-bound parsing, indexing, diffing, and classification out of Rust/TypeScript into native **Blood (`engine/`)** modules — keeping Tauri/Rust strictly as the thin OS, HTTP, and credential host while making Blood the true computational core of GitHelm.
 
 #### Slice 11.1 — Persistent Blood NDJSON Engine (`githelm-engine serve`)

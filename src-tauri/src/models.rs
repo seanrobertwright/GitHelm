@@ -745,3 +745,55 @@ pub struct RebasePlanEntry {
     pub action: String, // "pick" | "reword" | "squash" | "fixup" | "drop"
     pub new_message: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityAlertItem {
+    pub source: String,   // "dependabot" | "secret_scanning" | "code_scanning"
+    pub number: u64,
+    pub state: String,    // "open" | "dismissed" | "resolved" | "fixed"
+    pub severity: String, // "critical" | "high" | "medium" | "low" | "warning" | "note"
+    pub title: String,
+    pub detail: String,
+    pub location: String,
+    pub html_url: String,
+    pub created_at: String,
+    pub dismissed_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSecurityBundle {
+    pub dependabot_status: String,
+    pub secret_scanning_status: String,
+    pub code_scanning_status: String,
+    pub alerts: Vec<SecurityAlertItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionsSecretItem {
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionsVariableItem {
+    pub name: String,
+    pub value: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSecretsBundle {
+    pub environments: Vec<String>,
+    pub secrets: Vec<ActionsSecretItem>,
+    pub variables: Vec<ActionsVariableItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchRepoOpResult {
+    pub target: String,
+    pub ok: bool,
+    pub message: String,
+    pub elapsed_ms: f64,
+}

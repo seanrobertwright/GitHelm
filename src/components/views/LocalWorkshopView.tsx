@@ -54,6 +54,7 @@ import type {
   LocalWorktreeItem,
 } from '../../types';
 import { CreatePrModal } from '../modals/CreatePrModal';
+import { BatchOpsPanel } from './BatchOpsPanel';
 
 export function partitionChangedFiles(files: LocalFileChange[]): {
   conflicted: LocalFileChange[];
@@ -105,6 +106,7 @@ type WorkshopTab =
   | 'tags'
   | 'worktrees'
   | 'remotes'
+  | 'batch'
   | 'search';
 
 interface LocalWorkshopViewProps {
@@ -766,6 +768,19 @@ export function LocalWorkshopView({
             >
               <Globe className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
               <span>Remotes ({remotes.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('batch')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'batch'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Batch Ops ({localRepos.length})</span>
             </button>
 
             <button
@@ -2232,6 +2247,18 @@ export function LocalWorkshopView({
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Tab 6.5: Multi-Repo Batch Ops */}
+          {workshopTab === 'batch' && (
+            <BatchOpsPanel
+              localRepos={localRepos}
+              onSelectRepoPath={(path) => {
+                onSelectRepoPath(path);
+                setWorkshopTab('changes');
+              }}
+              onRefreshLocalRepos={onRefreshLocalRepos}
+            />
           )}
 
           {/* Tab 7: Blood Native Local Code Search */}

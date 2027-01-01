@@ -4,6 +4,7 @@ import type {
   AccountPublic,
   AiProviderStatus,
   AppSettings,
+  BatchRepoOpResult,
   BootstrapState,
   CloudFileContent,
   CodeSearchHit,
@@ -39,6 +40,8 @@ import type {
   ReleaseItem,
   RepoInsightsBundle,
   RepoRefItem,
+  RepoSecretsBundle,
+  RepoSecurityBundle,
   RepoSocialState,
   RepoSummary,
   SearchCandidate,
@@ -472,6 +475,8 @@ export const api = {
     call<string>('local_continue_rebase', { repoPath }),
   localAbortRebase: (repoPath: string) => call<string>('local_abort_rebase', { repoPath }),
   localSkipRebase: (repoPath: string) => call<string>('local_skip_rebase', { repoPath }),
+  localBatchFetch: (repoPaths: string[]) =>
+    call<BatchRepoOpResult[]>('local_batch_fetch', { repoPaths }),
 
   bloodSearch: async (
     query: string,
@@ -599,4 +604,84 @@ export const api = {
     call<RepoInsightsBundle>('get_repo_insights', { owner, repo }),
   listWikiPages: (owner: string, repo: string) =>
     call<WikiPage[]>('list_wiki_pages', { owner, repo }),
+  getRepoSecurityBundle: (owner: string, repo: string, stateFilter?: string) =>
+    call<RepoSecurityBundle>('get_repo_security_bundle', {
+      owner,
+      repo,
+      stateFilter: stateFilter ?? 'open',
+    }),
+  updateRepoSecurityAlert: (
+    owner: string,
+    repo: string,
+    source: string,
+    number: number,
+    alertState: string,
+    reason?: string,
+    comment?: string,
+  ) =>
+    call<string>('update_repo_security_alert', {
+      owner,
+      repo,
+      source,
+      number,
+      alertState,
+      reason: reason ?? null,
+      comment: comment ?? null,
+    }),
+  getRepoSecretsBundle: (owner: string, repo: string, environment?: string) =>
+    call<RepoSecretsBundle>('get_repo_secrets_bundle', {
+      owner,
+      repo,
+      environment: environment ?? null,
+    }),
+  upsertRepoActionsSecret: (
+    owner: string,
+    repo: string,
+    name: string,
+    value: string,
+    environment?: string,
+  ) =>
+    call<string>('upsert_repo_actions_secret', {
+      owner,
+      repo,
+      environment: environment ?? null,
+      name,
+      value,
+    }),
+  deleteRepoActionsSecret: (owner: string, repo: string, name: string, environment?: string) =>
+    call<string>('delete_repo_actions_secret', {
+      owner,
+      repo,
+      environment: environment ?? null,
+      name,
+    }),
+  upsertRepoActionsVariable: (
+    owner: string,
+    repo: string,
+    name: string,
+    value: string,
+    isUpdate: boolean,
+    environment?: string,
+  ) =>
+    call<string>('upsert_repo_actions_variable', {
+      owner,
+      repo,
+      environment: environment ?? null,
+      name,
+      value,
+      isUpdate,
+    }),
+  deleteRepoActionsVariable: (owner: string, repo: string, name: string, environment?: string) =>
+    call<string>('delete_repo_actions_variable', {
+      owner,
+      repo,
+      environment: environment ?? null,
+      name,
+    }),
+  batchUpdateGithubTopics: (repos: string[], addTopics: string[], removeTopics: string[]) =>
+    call<BatchRepoOpResult[]>('batch_update_github_topics', {
+      repos,
+      addTopics,
+      removeTopics,
+    }),
 };

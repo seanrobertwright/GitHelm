@@ -1,7 +1,8 @@
 use crate::models::{
-    CloudFileContent, CodeSearchHit, CommitDetail, CommitSummary, FileEntry,
+    BatchRepoOpResult, CloudFileContent, CodeSearchHit, CommitDetail, CommitSummary, FileEntry,
     GeneratedReleaseNotes, GistItem, ReleaseAsset, ReleaseItem, RepoInsightsBundle, RepoRefItem,
-    RepoSocialState, RepoSummary, UserProfileBundle, WikiPage,
+    RepoSecretsBundle, RepoSecurityBundle, RepoSocialState, RepoSummary, UserProfileBundle,
+    WikiPage,
 };
 use crate::AppState;
 use tauri::State;
@@ -494,4 +495,160 @@ pub async fn create_new_gist(
         .github
         .create_gist(&filename, &description, &content, public, &tok)
         .await
+}
+
+#[tauri::command]
+pub async fn get_repo_security_bundle(
+    owner: String,
+    repo: String,
+    state_filter: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RepoSecurityBundle, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to view security alerts.".to_string())?;
+    state
+        .github
+        .get_repo_security_bundle(&owner, &repo, state_filter.as_deref(), &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn update_repo_security_alert(
+    owner: String,
+    repo: String,
+    source: String,
+    number: u64,
+    alert_state: String,
+    reason: Option<String>,
+    comment: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to triage security alerts.".to_string())?;
+    state
+        .github
+        .update_security_alert(
+            &owner,
+            &repo,
+            &source,
+            number,
+            &alert_state,
+            reason.as_deref(),
+            comment.as_deref(),
+            &tok,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_repo_secrets_bundle(
+    owner: String,
+    repo: String,
+    environment: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RepoSecretsBundle, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to manage Actions secrets and variables.".to_string())?;
+    state
+        .github
+        .get_repo_secrets_bundle(&owner, &repo, environment.as_deref(), &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn upsert_repo_actions_secret(
+    owner: String,
+    repo: String,
+    environment: Option<String>,
+    name: String,
+    value: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to manage Actions secrets.".to_string())?;
+    state
+        .github
+        .upsert_actions_secret(&owner, &repo, environment.as_deref(), &name, &value, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_repo_actions_secret(
+    owner: String,
+    repo: String,
+    environment: Option<String>,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to delete Actions secrets.".to_string())?;
+    state
+        .github
+        .delete_actions_secret(&owner, &repo, environment.as_deref(), &name, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn upsert_repo_actions_variable(
+    owner: String,
+    repo: String,
+    environment: Option<String>,
+    name: String,
+    value: String,
+    is_update: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to manage Actions variables.".to_string())?;
+    state
+        .github
+        .upsert_actions_variable(
+            &owner,
+            &repo,
+            environment.as_deref(),
+            &name,
+            &value,
+            is_update,
+            &tok,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_repo_actions_variable(
+    owner: String,
+    repo: String,
+    environment: Option<String>,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to delete Actions variables.".to_string())?;
+    state
+        .github
+        .delete_actions_variable(&owner, &repo, environment.as_deref(), &name, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn batch_update_github_topics(
+    repos: Vec<String>,
+    add_topics: Vec<String>,
+    remove_topics: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<BatchRepoOpResult>, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to update repository topics.".to_string())?;
+    Ok(state
+        .github
+        .batch_update_repo_topics(&repos, &add_topics, &remove_topics, &tok)
+        .await)
 }

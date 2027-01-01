@@ -15,6 +15,9 @@ import {
   suggestWorktreePath,
 } from './components/views/LocalWorkshopView';
 import { isValidReleaseTag } from './components/views/ReleaseStudioView';
+import { getDismissReasonsForSource } from './components/views/SecurityTriageView';
+import { isValidActionsKeyName } from './components/views/SecretsVariablesView';
+import { parseTopicList, summarizeWorkspaceAudit } from './components/views/BatchOpsPanel';
 import {
   findFirstErrorLineIndex,
   formatBytes,
@@ -382,6 +385,70 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
     );
     await expect(api.localStartInteractiveRebase('/repo', null, [])).rejects.toThrow(
       'Tauri runtime required for local_start_interactive_rebase',
+    );
+  });
+
+  it('validates Wave 10 security triage reasons, Actions key names, topic parsing, workspace audit, and IPC guards', async () => {
+    expect(getDismissReasonsForSource('dependabot').map((r) => r.value)).toContain('fix_started');
+    expect(getDismissReasonsForSource('secret_scanning').map((r) => r.value)).toContain('revoked');
+    expect(getDismissReasonsForSource('code_scanning').map((r) => r.value)).toContain(
+      'false positive',
+    );
+
+    expect(isValidActionsKeyName('TAURI_SIGNING_KEY')).toBe(true);
+    expect(isValidActionsKeyName('123_BAD')).toBe(false);
+    expect(isValidActionsKeyName('BAD-NAME')).toBe(false);
+
+    expect(parseTopicList('Rust, tauri, rust, bad_topic!, git-client')).toEqual([
+      'rust',
+      'tauri',
+      'git-client',
+    ]);
+
+    const audit = summarizeWorkspaceAudit([
+      {
+        name: 'clean-repo',
+        path: '/a',
+        branch: 'main',
+        detached: false,
+        remote_full_name: 'o/a',
+        ahead: 0,
+        behind: 0,
+        changed_files: [],
+        last_commit_summary: 'ok',
+      },
+      {
+        name: 'dirty-repo',
+        path: '/b',
+        branch: 'feat',
+        detached: false,
+        remote_full_name: 'o/b',
+        ahead: 2,
+        behind: 1,
+        changed_files: [{ path: 'x.ts', status: 'Conflicted', staged: false }],
+        last_commit_summary: 'wip',
+      },
+    ]);
+    expect(audit).toEqual({
+      total: 2,
+      clean: 1,
+      dirty: 1,
+      ahead: 1,
+      behind: 1,
+      conflicted: 1,
+    });
+
+    await expect(api.getRepoSecurityBundle('owner', 'repo')).rejects.toThrow(
+      'Tauri runtime required for get_repo_security_bundle',
+    );
+    await expect(api.upsertRepoActionsSecret('owner', 'repo', 'KEY', 'val')).rejects.toThrow(
+      'Tauri runtime required for upsert_repo_actions_secret',
+    );
+    await expect(api.localBatchFetch(['/repo'])).rejects.toThrow(
+      'Tauri runtime required for local_batch_fetch',
+    );
+    await expect(api.batchUpdateGithubTopics(['o/r'], ['rust'], [])).rejects.toThrow(
+      'Tauri runtime required for batch_update_github_topics',
     );
   });
 });

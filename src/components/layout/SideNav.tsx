@@ -14,10 +14,12 @@ import {
   Home,
   Inbox,
   Kanban,
+  KeyRound,
   LayoutPanelLeft,
   MessagesSquare,
   Package,
   Settings,
+  ShieldAlert,
   Sliders,
 } from 'lucide-react';
 import type { GlobalRoom, RepoSection } from '../../types';
@@ -63,6 +65,8 @@ const REPO_SECTIONS: Array<{
   { id: 'wiki', label: 'Wiki Docs', hint: 'Repo Knowledge Base', icon: BookOpen },
   { id: 'insights', label: 'Insights & Pulse', hint: 'Languages & Contributors', icon: BarChart3 },
   { id: 'checks', label: 'Checks Tracker', hint: 'Automated Runs', icon: Activity },
+  { id: 'security', label: 'Security', hint: 'Dependabot, Secrets & Code', icon: ShieldAlert },
+  { id: 'secrets', label: 'Secrets & Vars', hint: 'Actions Encrypted Keys', icon: KeyRound },
   { id: 'kanban', label: 'Kanban Board', hint: 'Visual Progress', icon: Kanban },
   { id: 'releases', label: 'Releases', hint: 'Downloads & Tags', icon: Package },
   { id: 'controls', label: 'Repo Controls', hint: 'Visibility, Fork, Rename', icon: Sliders },

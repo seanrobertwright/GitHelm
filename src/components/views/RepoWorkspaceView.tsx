@@ -45,6 +45,8 @@ import { DiscussionsView } from './DiscussionsView';
 import { WikiView } from './WikiView';
 import { InsightsView } from './InsightsView';
 import { ReleaseStudioView } from './ReleaseStudioView';
+import { SecurityTriageView } from './SecurityTriageView';
+import { SecretsVariablesView } from './SecretsVariablesView';
 import { MarkdownView } from '../common/MarkdownView';
 import { CodeView } from '../common/CodeView';
 import { ReactionBar } from '../common/ReactionBar';
@@ -1455,6 +1457,16 @@ export function RepoWorkspaceView({
             </div>
           ))}
         </div>
+      )}
+
+      {/* SECTION: SECURITY TRIAGE */}
+      {section === 'security' && (
+        <SecurityTriageView owner={owner} repo={repo} signedIn={signedIn} />
+      )}
+
+      {/* SECTION: ACTIONS SECRETS & VARIABLES */}
+      {section === 'secrets' && (
+        <SecretsVariablesView owner={owner} repo={repo} signedIn={signedIn} />
       )}
 
       {/* SECTION: RELEASES */}
