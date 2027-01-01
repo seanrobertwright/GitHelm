@@ -448,6 +448,11 @@ pub fn run() {
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::blood_symbol_search,
+            commands::engine_ai::blood_highlight_code,
+            commands::engine_ai::blood_render_side_by_side_diff,
+            commands::engine_ai::blood_parse_conflict_blocks,
+            commands::engine_ai::blood_render_markdown,
+            commands::engine_ai::blood_tokenize_ansi_log,
             commands::engine_ai::list_ai_providers,
             commands::engine_ai::ask_githelm_ai,
             commands::engine_ai::diagnose_ci_failure,
@@ -1174,6 +1179,46 @@ index 1111111..2222222 100644
                 .expect("blood git-action available")
                 .expect("git --version succeeded");
             assert!(git_ver.to_ascii_lowercase().contains("git version"));
+
+            // Exercise Phase 3 Blood renderers (highlight, side-by-side diff, markdown, ANSI).
+            let hl = blood_engine::highlight_code_with_blood(
+                "pub fn main() -> u8 { 0 }",
+                "main.blood",
+                "",
+            )
+            .await
+            .expect("blood highlight");
+            assert_eq!(hl["language"], "blood");
+            assert!(hl["html"].as_str().unwrap_or("").contains("hljs-keyword"));
+
+            let sbs = blood_engine::render_side_by_side_diff_with_blood(
+                "@@ -1,2 +1,2 @@\n-let a = 1;\n+let a = 2;\n",
+                "demo.ts",
+            )
+            .await
+            .expect("blood side-by-side-diff");
+            assert_eq!(sbs["rows"][1]["kind"], "change");
+
+            let md = blood_engine::render_markdown_with_blood(
+                "# Hello Blood\n\n- [x] Done",
+                "seanrobertwright",
+                "GitHelm",
+                "main",
+                "README.md",
+            )
+            .await
+            .expect("blood render-markdown");
+            assert!(md["html"]
+                .as_str()
+                .unwrap_or("")
+                .contains("<h1 id=\"hello-blood\">Hello Blood</h1>"));
+
+            let ansi = blood_engine::tokenize_ansi_log_with_blood(
+                "\x1b[1;31mERROR:\x1b[0m boom\n",
+            )
+            .await
+            .expect("blood tokenize-ansi-log");
+            assert_eq!(ansi["first_error_index"], 0);
         }
     }
 }

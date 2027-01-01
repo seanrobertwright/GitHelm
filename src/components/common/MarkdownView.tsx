@@ -1,10 +1,10 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import hljs from 'highlight.js';
-import { openExternalUrl } from '../../lib/api';
+import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
 
 export interface MarkdownRepoContext {
   owner: string;
@@ -122,6 +122,57 @@ export function highlightCodeHtml(code: string, langHint?: string): string {
 }
 
 export function MarkdownView({ content, className = '', repoContext }: MarkdownViewProps) {
+  const [bloodHtml, setBloodHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      setBloodHtml(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .bloodRenderMarkdown(content, repoContext)
+      .then((res) => {
+        if (!cancelled && res.ok) setBloodHtml(res.html);
+      })
+      .catch(() => {
+        if (!cancelled) setBloodHtml(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    content,
+    repoContext?.owner,
+    repoContext?.repo,
+    repoContext?.branch,
+    repoContext?.filePath,
+  ]);
+
+  if (bloodHtml !== null) {
+    return (
+      <div
+        className={`gh-markdown ${className}`}
+        onClick={(e) => {
+          const anchor = (e.target as HTMLElement | null)?.closest('a');
+          const href = anchor?.getAttribute('href');
+          if (!href) return;
+          if (href.startsWith('#')) {
+            e.preventDefault();
+            document.getElementById(href.slice(1))?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start',
+            });
+          } else if (/^https?:\/\//i.test(href)) {
+            e.preventDefault();
+            openExternalUrl(href);
+          }
+        }}
+        dangerouslySetInnerHTML={{ __html: bloodHtml }}
+      />
+    );
+  }
+
   return (
     <div className={`gh-markdown ${className}`}>
       <ReactMarkdown

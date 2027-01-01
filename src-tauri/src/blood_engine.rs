@@ -654,6 +654,63 @@ pub async fn run_git_action_with_blood(
     }
 }
 
+pub async fn highlight_code_with_blood(
+    code: &str,
+    filename: &str,
+    lang: &str,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "code": code,
+        "filename": filename,
+        "lang": lang,
+    }))
+    .map_err(|e| e.to_string())?;
+    let resp = invoke_blood_serve("highlight", &payload).await?;
+    serde_json::from_str::<serde_json::Value>(&resp).map_err(|e| e.to_string())
+}
+
+pub async fn render_side_by_side_diff_with_blood(
+    patch: &str,
+    filename: &str,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "patch": patch,
+        "filename": filename,
+    }))
+    .map_err(|e| e.to_string())?;
+    let resp = invoke_blood_serve("side-by-side-diff", &payload).await?;
+    serde_json::from_str::<serde_json::Value>(&resp).map_err(|e| e.to_string())
+}
+
+pub async fn parse_conflict_blocks_with_blood(text: &str) -> Result<serde_json::Value, String> {
+    let resp = invoke_blood_serve("parse-conflicts", text).await?;
+    serde_json::from_str::<serde_json::Value>(&resp).map_err(|e| e.to_string())
+}
+
+pub async fn render_markdown_with_blood(
+    content: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    file_path: &str,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "content": content,
+        "owner": owner,
+        "repo": repo,
+        "branch": branch,
+        "file_path": file_path,
+    }))
+    .map_err(|e| e.to_string())?;
+    let resp = invoke_blood_serve("render-markdown", &payload).await?;
+    serde_json::from_str::<serde_json::Value>(&resp).map_err(|e| e.to_string())
+}
+
+pub async fn tokenize_ansi_log_with_blood(raw_log: &str) -> Result<serde_json::Value, String> {
+    let resp = invoke_blood_serve("tokenize-ansi-log", raw_log).await?;
+    serde_json::from_str::<serde_json::Value>(&resp).map_err(|e| e.to_string())
+}
+
 #[derive(Debug, Serialize)]
 struct BloodSymbolQuery<'a> {
     pub query: &'a str,

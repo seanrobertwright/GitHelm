@@ -77,6 +77,57 @@ pub async fn blood_symbol_search(
 }
 
 #[tauri::command]
+pub async fn blood_highlight_code(
+    code: String,
+    filename: Option<String>,
+    lang: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blood_engine::highlight_code_with_blood(
+        &code,
+        filename.as_deref().unwrap_or(""),
+        lang.as_deref().unwrap_or(""),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn blood_render_side_by_side_diff(
+    patch: String,
+    filename: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blood_engine::render_side_by_side_diff_with_blood(&patch, filename.as_deref().unwrap_or(""))
+        .await
+}
+
+#[tauri::command]
+pub async fn blood_parse_conflict_blocks(text: String) -> Result<serde_json::Value, String> {
+    blood_engine::parse_conflict_blocks_with_blood(&text).await
+}
+
+#[tauri::command]
+pub async fn blood_render_markdown(
+    content: String,
+    owner: Option<String>,
+    repo: Option<String>,
+    branch: Option<String>,
+    file_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blood_engine::render_markdown_with_blood(
+        &content,
+        owner.as_deref().unwrap_or(""),
+        repo.as_deref().unwrap_or(""),
+        branch.as_deref().unwrap_or("HEAD"),
+        file_path.as_deref().unwrap_or(""),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn blood_tokenize_ansi_log(raw_log: String) -> Result<serde_json::Value, String> {
+    blood_engine::tokenize_ansi_log_with_blood(&raw_log).await
+}
+
+#[tauri::command]
 pub async fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProviderStatus>, String> {
     let has_tok = state.active_token().is_some();
     let has_key = !state

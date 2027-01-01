@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api, openExternalUrl } from '../../lib/api';
+import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
 import {
   findFirstErrorLineIndex,
   formatBytes,
@@ -78,6 +78,16 @@ export function ActionsPizzaTracker({
   // Per-job log viewer state
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
   const [jobLogs, setJobLogs] = useState<Record<number, WorkflowJobLogResponse>>({});
+  const [bloodAnsiLogs, setBloodAnsiLogs] = useState<
+    Record<
+      number,
+      Array<{
+        line_number: number;
+        is_error: boolean;
+        segments: Array<{ text: string; class_name: string }>;
+      }>
+    >
+  >({});
   const [logLoadingId, setLogLoadingId] = useState<number | null>(null);
   const [logErrors, setLogErrors] = useState<Record<number, string>>({});
   const [logSearch, setLogSearch] = useState('');
@@ -181,6 +191,16 @@ export function ActionsPizzaTracker({
     try {
       const res = await api.getActionsJobLogs(owner, repo, jobId);
       setJobLogs((prev) => ({ ...prev, [jobId]: res }));
+      if (isTauriRuntime()) {
+        api
+          .bloodTokenizeAnsiLog(res.raw_log)
+          .then((tok) => {
+            if (tok.ok) {
+              setBloodAnsiLogs((prev) => ({ ...prev, [jobId]: tok.lines }));
+            }
+          })
+          .catch(() => {});
+      }
       return res;
     } catch (e) {
       setLogErrors((prev) => ({ ...prev, [jobId]: String(e) }));
@@ -935,8 +955,14 @@ export function ActionsPizzaTracker({
                                 className="max-h-96 overflow-auto p-2 font-mono text-[11px] leading-5 text-zinc-200"
                               >
                                 {filteredLines.map(({ raw, lineNum }) => {
-                                  const isErr = isErrorLogLine(raw);
-                                  const segments = parseAnsiSegments(raw);
+                                  const bloodLine = bloodAnsiLogs[job.id]?.[lineNum - 1];
+                                  const isErr = bloodLine ? bloodLine.is_error : isErrorLogLine(raw);
+                                  const segments = bloodLine
+                                    ? bloodLine.segments.map((s) => ({
+                                        text: s.text,
+                                        className: s.class_name,
+                                      }))
+                                    : parseAnsiSegments(raw);
                                   return (
                                     <div
                                       key={lineNum}

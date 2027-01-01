@@ -65,6 +65,10 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
                     "git-ops",
                     "batch-fetch",
                     "ci-log",
+                    "ansi-tokenize",
+                    "highlight",
+                    "markdown",
+                    "side-by-side-diff",
                     "triage",
                     "symbols",
                 ],
@@ -146,6 +150,24 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
         "ci-excerpt" => {
             let req = std.json.decode<CiLogQuery>(payload)?
             std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_bytes, req.max_lines))
+        }
+        "tokenize-ansi-log" => {
+            std.json.encode(tokenize_ansi_log_blood(payload))
+        }
+        "highlight" => {
+            let req = std.json.decode<HighlightCodeQuery>(payload)?
+            std.json.encode(highlight_code_html_blood(req))
+        }
+        "side-by-side-diff" => {
+            let req = std.json.decode<SideBySideDiffQuery>(payload)?
+            std.json.encode(render_side_by_side_diff_blood(req))
+        }
+        "parse-conflicts" => {
+            std.json.encode(parse_conflict_blocks_blood(payload))
+        }
+        "render-markdown" => {
+            let req = std.json.decode<RenderMarkdownQuery>(payload)?
+            std.json.encode(render_markdown_html_blood(req))
         }
         "triage-notif" => {
             let req = std.json.decode<NotificationTriageQuery>(payload)?
@@ -257,7 +279,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.
             write_json_line(std.json.encode(res))?
             0
         }
-        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "triage-notif" | "semver-cmp" => {
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" => {
             let raw = read_payload(args, 1)?
             write_json_line(handle_engine_command(cmd, raw)?)?
             0

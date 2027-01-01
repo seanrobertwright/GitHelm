@@ -1,0 +1,244 @@
+namespace githelm_engine
+
+/// Input payload for `githelm-engine side-by-side-diff`.
+@derive(std.Json, Eq, Show)
+pub struct SideBySideDiffQuery {
+    pub patch: str
+    pub filename: str = ""
+}
+
+/// One aligned row in a side-by-side diff table (with pre-highlighted HTML).
+@derive(std.Json, Eq, Show)
+pub struct SideBySideDiffRow {
+    pub left_num: Option<u64>
+    pub left_text: str
+    pub left_html: str
+    pub right_num: Option<u64>
+    pub right_text: str
+    pub right_html: str
+    pub kind: str
+}
+
+/// Response for `githelm-engine side-by-side-diff`.
+@derive(std.Json, Eq, Show)
+pub struct SideBySideDiffResponse {
+    pub ok: bool
+    pub engine: str
+    pub language: str
+    pub rows: Vec<SideBySideDiffRow>
+}
+
+/// One parsed 3-way merge conflict block (`<<<<<<< ... ======= ... >>>>>>>`).
+@derive(std.Json, Eq, Show)
+pub struct ConflictBlock {
+    pub start_line: u64
+    pub sep_line: u64
+    pub end_line: u64
+    pub ours_label: str
+    pub theirs_label: str
+    pub ours_lines: Vec<str>
+    pub theirs_lines: Vec<str>
+}
+
+/// Response for `githelm-engine parse-conflicts`.
+@derive(std.Json, Eq, Show)
+pub struct ConflictBlocksResponse {
+    pub ok: bool
+    pub engine: str
+    pub conflict_count: u64
+    pub blocks: Vec<ConflictBlock>
+}
+
+priv fn flush_paired_changes(
+    dels: Vec<(u64, str)>,
+    adds: Vec<(u64, str)>,
+    lang: str,
+    mut rows: Vec<SideBySideDiffRow>,
+) {
+    let max_len = std.num.max(dels.len(), adds.len())
+    for i in 0..max_len {
+        let has_del = i < dels.len()
+        let has_add = i < adds.len()
+        if has_del && has_add {
+            let (ln, lt) = dels[i].clone()
+            let (rn, rt) = adds[i].clone()
+            rows.push(SideBySideDiffRow {
+                left_num: .Some(ln),
+                left_text: lt.clone(),
+                left_html: highlight_line_html(lt, lang),
+                right_num: .Some(rn),
+                right_text: rt.clone(),
+                right_html: highlight_line_html(rt, lang),
+                kind: "change",
+            })
+        } else if has_del {
+            let (ln, lt) = dels[i].clone()
+            rows.push(SideBySideDiffRow {
+                left_num: .Some(ln),
+                left_text: lt.clone(),
+                left_html: highlight_line_html(lt, lang),
+                right_num: .None,
+                right_text: "",
+                right_html: "",
+                kind: "del",
+            })
+        } else {
+            let (rn, rt) = adds[i].clone()
+            rows.push(SideBySideDiffRow {
+                left_num: .None,
+                left_text: "",
+                left_html: "",
+                right_num: .Some(rn),
+                right_text: rt.clone(),
+                right_html: highlight_line_html(rt, lang),
+                kind: "add",
+            })
+        }
+    }
+}
+
+/// Parses a unified diff patch into paired side-by-side rows with native Blood syntax highlighting.
+pub fn render_side_by_side_diff_blood(req: SideBySideDiffQuery) -> SideBySideDiffResponse {
+    let lang = infer_language_blood(req.filename)
+    let rows: Vec<SideBySideDiffRow> = []
+    if req.patch.trim().is_empty() {
+        return SideBySideDiffResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            language: lang,
+            rows,
+        }
+    }
+
+    let left_line: u64 = 0
+    let right_line: u64 = 0
+    let pending_dels: Vec<(u64, str)> = []
+    let pending_adds: Vec<(u64, str)> = []
+
+    for raw in req.patch.lines() {
+        if raw.starts_with("@@ ") {
+            if !pending_dels.is_empty() || !pending_adds.is_empty() {
+                flush_paired_changes(pending_dels, pending_adds, lang, mut rows)
+                pending_dels = []
+                pending_adds = []
+            }
+            let parts = raw.split(" ")
+            let old_tok = if parts.get_view(1) is .Some(v) { v.to_owned() } else { "-0,0" }
+            let new_tok = if parts.get_view(2) is .Some(v) { v.to_owned() } else { "+0,0" }
+            let (os, _) = parse_hunk_range_pair(old_tok)
+            let (ns, _) = parse_hunk_range_pair(new_tok)
+            left_line = os
+            right_line = ns
+            rows.push(SideBySideDiffRow {
+                left_num: .None,
+                left_text: raw.clone(),
+                left_html: escape_html_blood(raw),
+                right_num: .None,
+                right_text: "",
+                right_html: "",
+                kind: "hunk",
+            })
+        } else if raw.starts_with("-") && !raw.starts_with("---") {
+            let txt = raw[1..raw.len()].clone()
+            pending_dels.push((left_line, txt))
+            left_line += 1
+        } else if raw.starts_with("+") && !raw.starts_with("+++") {
+            let txt = raw[1..raw.len()].clone()
+            pending_adds.push((right_line, txt))
+            right_line += 1
+        } else if !raw.starts_with("---") && !raw.starts_with("+++") && !raw.starts_with("diff --git ") && !raw.starts_with("index ") {
+            if !pending_dels.is_empty() || !pending_adds.is_empty() {
+                flush_paired_changes(pending_dels, pending_adds, lang, mut rows)
+                pending_dels = []
+                pending_adds = []
+            }
+            let txt = if raw.starts_with(" ") {
+                raw[1..raw.len()].clone()
+            } else {
+                raw.clone()
+            }
+            let hl = highlight_line_html(txt, lang)
+            rows.push(SideBySideDiffRow {
+                left_num: .Some(left_line),
+                left_text: txt.clone(),
+                left_html: hl.clone(),
+                right_num: .Some(right_line),
+                right_text: txt,
+                right_html: hl,
+                kind: "ctx",
+            })
+            left_line += 1
+            right_line += 1
+        }
+    }
+
+    if !pending_dels.is_empty() || !pending_adds.is_empty() {
+        flush_paired_changes(pending_dels, pending_adds, lang, mut rows)
+    }
+
+    SideBySideDiffResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        language: lang,
+        rows,
+    }
+}
+
+/// Extracts structured git merge conflict blocks (`<<<<<<<`, `=======`, `>>>>>>>`) from file or diff text.
+pub fn parse_conflict_blocks_blood(text: str) -> ConflictBlocksResponse {
+    let blocks: Vec<ConflictBlock> = []
+    let in_ours = false
+    let in_theirs = false
+    let start_line: u64 = 0
+    let sep_line: u64 = 0
+    let ours_label = ""
+    let ours_lines: Vec<str> = []
+    let theirs_lines: Vec<str> = []
+    let line_no: u64 = 1
+
+    for raw in text.lines() {
+        let stripped = if raw.starts_with("+") || raw.starts_with(" ") {
+            raw[1..raw.len()].clone()
+        } else {
+            raw.clone()
+        }
+        if stripped.starts_with("<<<<<<< ") || stripped == "<<<<<<<" {
+            in_ours = true
+            in_theirs = false
+            start_line = line_no
+            sep_line = 0
+            ours_label = if stripped.len() > 8 { stripped[8..stripped.len()].trim() } else { "HEAD" }
+            ours_lines = []
+            theirs_lines = []
+        } else if in_ours && stripped == "=======" {
+            in_ours = false
+            in_theirs = true
+            sep_line = line_no
+        } else if in_theirs && (stripped.starts_with(">>>>>>> ") || stripped == ">>>>>>>") {
+            let theirs_label = if stripped.len() > 8 { stripped[8..stripped.len()].trim() } else { "incoming" }
+            blocks.push(ConflictBlock {
+                start_line,
+                sep_line,
+                end_line: line_no,
+                ours_label: ours_label.clone(),
+                theirs_label,
+                ours_lines: ours_lines.clone(),
+                theirs_lines: theirs_lines.clone(),
+            })
+            in_ours = false
+            in_theirs = false
+        } else if in_ours {
+            ours_lines.push(stripped)
+        } else if in_theirs {
+            theirs_lines.push(stripped)
+        }
+        line_no += 1
+    }
+
+    ConflictBlocksResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        conflict_count: blocks.len(),
+        blocks,
+    }
+}

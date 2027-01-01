@@ -136,3 +136,165 @@ pub fn extract_ci_excerpt_blood(
         excerpt: std.text.join(slice, "\n"),
     }
 }
+
+/// One styled text segment parsed from an ANSI SGR escape sequence.
+@derive(std.Json, Eq, Show)
+pub struct AnsiSegmentBlood {
+    pub text: str
+    pub class_name: str
+}
+
+/// One tokenized CI log line with ANSI segments and error flag.
+@derive(std.Json, Eq, Show)
+pub struct AnsiTokenizedLine {
+    pub line_number: u64
+    pub is_error: bool
+    pub segments: Vec<AnsiSegmentBlood>
+}
+
+/// Full response for `githelm-engine tokenize-ansi-log`.
+@derive(std.Json, Eq, Show)
+pub struct AnsiLogTokenizedResponse {
+    pub ok: bool
+    pub engine: str
+    pub first_error_index: Option<u64>
+    pub lines: Vec<AnsiTokenizedLine>
+}
+
+priv fn ansi_fg_class(code: u64) -> str {
+    match code {
+        30 => "text-zinc-500"
+        31 => "text-red-400"
+        32 => "text-emerald-400"
+        33 => "text-amber-300"
+        34 => "text-sky-400"
+        35 => "text-fuchsia-400"
+        36 => "text-cyan-300"
+        37 => "text-zinc-200"
+        90 => "text-zinc-500"
+        91 => "text-red-300"
+        92 => "text-emerald-300"
+        93 => "text-yellow-300"
+        94 => "text-sky-300"
+        95 => "text-fuchsia-300"
+        96 => "text-cyan-200"
+        97 => "text-white"
+        _ => ""
+    }
+}
+
+priv fn build_ansi_class(fg: str, bold: bool, dim: bool) -> str {
+    let parts: Vec<str> = []
+    if !fg.is_empty() { parts.push(fg.clone()) }
+    if bold { parts.push("font-semibold") }
+    if dim { parts.push("opacity-65") }
+    std.text.join(parts, " ")
+}
+
+/// Tokenizes one ANSI-escaped line into styled Tailwind segments.
+pub fn parse_ansi_segments_blood(line: str) -> Vec<AnsiSegmentBlood> {
+    if line.is_empty() {
+        return [AnsiSegmentBlood { text: "", class_name: "" }]
+    }
+    let segments: Vec<AnsiSegmentBlood> = []
+    let fg = ""
+    let bold = false
+    let dim = false
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    let n = line.len()
+
+    while i < n {
+        if line.byte(i) == 27 && i + 1 < n && line.byte(i + 1) == '[' {
+            let j = i + 2
+            while j < n {
+                let c = line.byte(j)
+                if (c >= '0' && c <= '9') || c == ';' {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if j < n && line.byte(j) == 'm' {
+                if i > seg_start {
+                    segments.push(AnsiSegmentBlood {
+                        text: line[seg_start..i].clone(),
+                        class_name: build_ansi_class(fg, bold, dim),
+                    })
+                }
+                let codes_str = line[(i + 2)..j].clone()
+                if codes_str.is_empty() {
+                    fg = ""
+                    bold = false
+                    dim = false
+                } else {
+                    for tok in codes_str.split(";") {
+                        let code = (try std.num.parse_u64(tok.trim())).ok() ?? 0
+                        if code == 0 {
+                            fg = ""
+                            bold = false
+                            dim = false
+                        } else if code == 1 {
+                            bold = true
+                        } else if code == 2 {
+                            dim = true
+                        } else if code == 22 {
+                            bold = false
+                            dim = false
+                        } else if code == 39 {
+                            fg = ""
+                        } else {
+                            let mapped = ansi_fg_class(code)
+                            if !mapped.is_empty() {
+                                fg = mapped
+                            }
+                        }
+                    }
+                }
+                i = j + 1
+                seg_start = i
+                continue
+            }
+        }
+        i += 1
+    }
+
+    if seg_start < n {
+        segments.push(AnsiSegmentBlood {
+            text: line[seg_start..n].clone(),
+            class_name: build_ansi_class(fg, bold, dim),
+        })
+    }
+    if segments.is_empty() {
+        segments.push(AnsiSegmentBlood { text: line.clone(), class_name: "" })
+    }
+    segments
+}
+
+/// Tokenizes a full multi-line CI log into styled ANSI segments and error flags.
+pub fn tokenize_ansi_log_blood(raw_log: str) -> AnsiLogTokenizedResponse {
+    let lines: Vec<AnsiTokenizedLine> = []
+    let first_error_index: Option<u64> = .None
+    let idx: u64 = 0
+
+    for raw in raw_log.lines() {
+        let plain = strip_ansi_blood(raw)
+        let is_err = is_ci_error_line_blood(plain)
+        if is_err && first_error_index is .None {
+            first_error_index = .Some(idx)
+        }
+        lines.push(AnsiTokenizedLine {
+            line_number: idx + 1,
+            is_error: is_err,
+            segments: parse_ansi_segments_blood(raw),
+        })
+        idx += 1
+    }
+
+    AnsiLogTokenizedResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        first_error_index,
+        lines,
+    }
+}

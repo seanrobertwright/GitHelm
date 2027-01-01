@@ -290,3 +290,73 @@ test "blood native rebase editors and gitignore-aware grep work in MemFs" {
         assert grep_res.matches[0].rel_path == "real.ts"
     }
 }
+
+test "blood phase 3 highlights blood natively, pairs side-by-side diffs, renders GFM markdown, and tokenizes ANSI logs" {
+    // 1. First-class Blood syntax highlighting + XSS escaping
+    assert infer_language_blood("engine/src/main.blood") == "blood"
+    let hl = highlight_code_html_blood(HighlightCodeQuery {
+        code: "@derive(Eq)\npub fn run(n: u64) -> bool needs { std.sys.Fs } { true }\n",
+        filename: "demo.blood",
+        lang: "",
+    })
+    assert hl.ok
+    assert hl.language == "blood"
+    assert hl.lines.len() == 2
+    assert hl.html.contains("hljs-meta")
+    assert hl.html.contains("hljs-keyword")
+    assert hl.html.contains("hljs-type")
+    assert hl.html.contains("hljs-literal")
+
+    let xss = highlight_code_html_blood(HighlightCodeQuery {
+        code: "<script>alert(1)</script>",
+        filename: "page.html",
+        lang: "",
+    })
+    assert !xss.html.contains("<script>")
+    assert xss.html.contains("&lt;script&gt;")
+
+    // 2. Paired side-by-side diff + conflict blocks
+    let patch = "@@ -10,3 +10,3 @@\n const a = 1;\n-const b = 2;\n+const b = 42;\n"
+    let sbs = render_side_by_side_diff_blood(SideBySideDiffQuery {
+        patch,
+        filename: "app.ts",
+    })
+    assert sbs.ok
+    assert sbs.rows.len() == 3
+    assert sbs.rows[0].kind == "hunk"
+    assert sbs.rows[1].kind == "ctx"
+    assert sbs.rows[2].kind == "change"
+    assert sbs.rows[2].left_num is .Some(11)
+    assert sbs.rows[2].right_num is .Some(11)
+    assert sbs.rows[2].right_html.contains("hljs-keyword")
+
+    let conflict_txt = "<<<<<<< HEAD\nlet x = 1\n=======\nlet x = 2\n>>>>>>> feat\n"
+    let cblocks = parse_conflict_blocks_blood(conflict_txt)
+    assert cblocks.conflict_count == 1
+    assert cblocks.blocks[0].ours_label == "HEAD"
+    assert cblocks.blocks[0].theirs_label == "feat"
+
+    // 3. GFM Markdown rendering + relative repo URLs + XSS filter
+    let md = render_markdown_html_blood(RenderMarkdownQuery {
+        content: "# Quick Start!\n\n- [x] Ship **Blood**\n\n![banner](docs/banner.png)\n\n[bad](javascript:alert(1))\n\n```blood\npub fn hi() {}\n```\n",
+        owner: "seanrobertwright",
+        repo: "GitHelm",
+        branch: "main",
+        file_path: "README.md",
+    })
+    assert md.ok
+    assert md.html.contains("<h1 id=\"quick-start\">Quick Start!</h1>")
+    assert md.html.contains("type=\"checkbox\" disabled checked")
+    assert md.html.contains("https://raw.githubusercontent.com/seanrobertwright/GitHelm/main/docs/banner.png")
+    assert !md.html.contains("javascript:")
+    assert md.html.contains("language-blood")
+
+    // 4. ANSI SGR log tokenization
+    let ansi = tokenize_ansi_log_blood("ok line\n\x1b[1;31mERROR:\x1b[0m failed in \x1b[36mmain.blood\x1b[0m\n")
+    assert ansi.ok
+    assert ansi.first_error_index is .Some(1)
+    assert ansi.lines.len() == 2
+    assert ansi.lines[1].is_error
+    assert ansi.lines[1].segments[0].text == "ERROR:"
+    assert ansi.lines[1].segments[0].class_name == "text-red-400 font-semibold"
+}
