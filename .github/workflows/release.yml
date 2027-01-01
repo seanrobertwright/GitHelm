@@ -37,7 +37,13 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
           export PATH="$HOME/.blood/bin:$PATH"
           mkdir -p src-tauri/binaries
-          cd engine && blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine
+          cd engine
+          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
+            blood build githelm_engine --emit cdylib -o ../src-tauri/binaries/githelm-engine.dylib
+          else
+            blood build githelm_engine --emit cdylib -o ../src-tauri/binaries/githelm-engine.so
+          fi
+          blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine
 
       - name: Install Blood & compile native engine (Windows)
         if: matrix.platform == 'windows-latest'
@@ -48,6 +54,7 @@ jobs:
           $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
           New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
           Push-Location engine
+          blood build githelm_engine --emit cdylib -o "..\src-tauri\binaries\githelm-engine.dll"
           blood build githelm_engine.main -o "..\src-tauri\binaries\githelm-engine.exe"
           Pop-Location
 

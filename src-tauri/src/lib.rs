@@ -1135,5 +1135,13 @@ index 1111111..2222222 100644
                 Some(false)
             );
         }
+
+        if blood_engine::is_blood_cdylib_loaded() {
+            // Exercise the in-process C-ABI buffer-grow retry path with a tiny initial capacity (64 bytes).
+            let raw = blood_engine::invoke_blood_cdylib_sync("health", "", 64)
+                .expect("in-process cdylib health call");
+            assert!(raw.contains("\"ok\":true"));
+            assert!(raw.contains("\"blood-0.0.29\""));
+        }
     }
 }

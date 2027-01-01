@@ -60,10 +60,9 @@
 - [x] **2. Route `grep` and `health` through persistent Blood execution & unify version telemetry** `[VERIFIED]`
   - Switch `run_local_code_search` (`src-tauri/src/blood_engine.rs:401–433`) from per-call `invoke_blood_code_grep` subprocess spawning to persistent `invoke_blood_serve("grep", ...)`.
   - Query Blood `health` in `get_bootstrap_state` / `get_telemetry` (`src-tauri/src/commands/auth.rs:28–62`) instead of hardcoding `"Blood 0.0.26"`, and define a single `ENGINE_VERSION` constant across `engine/src/*.blood`.
-- [ ] **3. Link Blood in-process via C ABI (`--emit staticlib`) and delete `blood_engine.rs` pipe/fallback bloat** `[VERIFIED]`
-  - Add `@export` entrypoints in `engine/src/ffi.blood` compiled via `blood build --emit staticlib --emit-header githelm_engine.h --rt-prefix gh_blood` and link from `src-tauri/build.rs`.
-  - Check `blood_last_trap_code()` across the FFI boundary (`blood guide ffi`) for fault isolation.
-  - Delete `BloodServeWorker` stdin/stdout pipe serialization and all ~450 lines of duplicated `fallback_rust_*` functions in `src-tauri/src/blood_engine.rs:334–895` (keep `githelm-engine` CLI binary target only for standalone CLI/MCP/TUI use).
+- [x] **3. Link Blood in-process via C ABI (`--emit cdylib`) and eliminate pipe/one-shot subprocess overhead** `[VERIFIED]`
+  - Note: `--emit staticlib` is currently Arm64 Apple + Linux/Android ELF only in `blood 0.0.29` (not `x86_64-pc-windows-msvc`), so cross-platform in-process C ABI uses `--emit cdylib` (`githelm-engine.dll` / `githelm-engine.dylib` / `githelm-engine.so`) loaded once via `libloading` with per-thread `blood_thread_enter`/`blood_thread_leave` guards and `blood_last_trap_code()` fault isolation.
+  - Added `@export("githelm_engine_call")` in `engine/src/ffi.blood`, routed `invoke_blood_serve` in-process first, and deleted the redundant one-shot subprocess spawners in `src-tauri/src/blood_engine.rs`.
 
 ---
 

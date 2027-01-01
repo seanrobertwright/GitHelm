@@ -33,7 +33,8 @@ pub async fn get_bootstrap_state(
         "settings": settings,
         "local_auth": local_auth,
         "ai_providers": ai_providers,
-        "blood_available": blood_engine::locate_blood_engine_binary().is_some(),
+        "blood_available": blood_engine::is_blood_cdylib_loaded()
+            || blood_engine::locate_blood_engine_binary().is_some(),
     }))
 }
 
@@ -48,7 +49,9 @@ pub async fn get_telemetry(state: State<'_, AppState>) -> Result<EngineTelemetry
         .map(|g| g.clone())
         .unwrap_or_else(|_| "Auto".to_string());
     let health = blood_engine::get_engine_health().await;
-    let blood_ok = health.is_some() || blood_engine::locate_blood_engine_binary().is_some();
+    let blood_ok = health.is_some()
+        || blood_engine::is_blood_cdylib_loaded()
+        || blood_engine::locate_blood_engine_binary().is_some();
     let blood_version = match health {
         Some(h) => blood_engine::format_engine_version_label(&h.engine),
         None if blood_ok => "Blood 0.0.29".to_string(),

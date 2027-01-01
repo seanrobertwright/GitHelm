@@ -1,4 +1,5 @@
 Package {
     name: "githelm_engine"
     entry: "githelm_engine.main"
+    ffi: Ffi { symbols: ["githelm_engine_*"] }
 }

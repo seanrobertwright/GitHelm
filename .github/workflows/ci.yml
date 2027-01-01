@@ -48,6 +48,7 @@ jobs:
           blood check
           blood lint
           blood test
+          blood build githelm_engine --emit cdylib --emit-header githelm-engine.h -o githelm-engine.so
           blood build githelm_engine.main -o githelm-engine
           ./githelm-engine health
 
