@@ -1,0 +1,173 @@
+namespace githelm_engine
+
+/// Renders a single zero-C ANSI frame of the GitHelm Terminal Cockpit (`githelm-engine tui`).
+pub fn render_tui_frame_blood(
+    active_tab: u64,
+    roots: Vec<str>,
+    db_path: str,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = ""
+    let crimson = "\x1b[1;31m"
+    let dim = "\x1b[2m"
+    let bold = "\x1b[1m"
+    let cyan = "\x1b[36m"
+    let green = "\x1b[32m"
+    let yellow = "\x1b[33m"
+    let reset = "\x1b[0m"
+
+    out.push("${crimson}╔══════════════════════════════════════════════════════════════════════════════╗${reset}\n")
+    out.push("${crimson}║${reset} ${bold}GitHelm Terminal Cockpit${reset} ${dim}(${ENGINE_VERSION} · zero-C ANSI TUI)${reset}              ${crimson}║${reset}\n")
+    out.push("${crimson}╚══════════════════════════════════════════════════════════════════════════════╝${reset}\n")
+
+    let t1 = if active_tab == 1 { "${crimson}[1: Local Workspace]${reset}" } else { "${dim}[1: Local Workspace]${reset}" }
+    let t2 = if active_tab == 2 { "${crimson}[2: Smart Inbox]${reset}" } else { "${dim}[2: Smart Inbox]${reset}" }
+    let t3 = if active_tab == 3 { "${crimson}[3: Git-It Hits]${reset}" } else { "${dim}[3: Git-It Hits]${reset}" }
+    let t4 = if active_tab == 4 { "${crimson}[4: Engine Health]${reset}" } else { "${dim}[4: Engine Health]${reset}" }
+    out.push(" $t1  $t2  $t3  $t4\n")
+    out.push("${dim}────────────────────────────────────────────────────────────────────────────────${reset}\n")
+
+    match active_tab {
+        1 => {
+            if roots.is_empty() {
+                out.push(" ${dim}No workspace roots passed. Run: githelm-engine tui <root_dir>${reset}\n")
+            } else {
+                let hydrated = hydrate_workspace_repos_blood(roots)
+                let audit = summarize_workspace_audit_blood(hydrated.repos.clone())
+                out.push(" ${bold}Workspace Audit:${reset} ${audit.total} repos · ${green}${audit.clean} clean${reset} · ${yellow}${audit.dirty} dirty${reset} · ${cyan}↑${audit.ahead}${reset} · ↓${audit.behind} · ${crimson}${audit.conflicted} conflicted${reset}\n\n")
+                let shown: u64 = 0
+                for r in hydrated.repos {
+                    if shown >= 15 { break }
+                    let state_badge = if r.changed_files.is_empty() {
+                        "${green}clean${reset}"
+                    } else {
+                        "${yellow}${r.changed_files.len()} changed${reset}"
+                    }
+                    out.push("  ${bold}${r.name}${reset} ${cyan}(${r.branch})${reset}  $state_badge  ↑${r.ahead} ↓${r.behind}  ${dim}${r.last_commit_summary}${reset}\n")
+                    shown += 1
+                }
+            }
+        }
+        2 => {
+            out.push(" ${bold}Smart Triage Inbox (Cached in SQLite)${reset}\n\n")
+            if !db_path.is_empty() {
+                let got = store_get_blood(StoreGetRequest { db_path: db_path.clone(), session_id: 0, key: "notifications" })
+                if got.found && !got.value_json.is_empty() {
+                    let bytes = std.bytes.of_str(got.value_json)
+                    let cur = std.json.Cursor.new(bytes.view_of())
+                    let count: u64 = 0
+                    loop {
+                        if count >= 12 { break }
+                        let next_opt = (try cur.next_elem()).ok() ?? Option.None
+                        let .Some(el) = next_opt else { break }
+                        let bucket = c_str(el, "bucket")
+                        let repo = c_str(el, "repo_full_name")
+                        let title = c_str(el, "subject_title")
+                        let reason = c_str(el, "reason")
+                        let color = if bucket == "bot" { dim } else { crimson }
+                        out.push("  ${color}[$bucket]${reset} ${bold}$repo${reset} — $title ${dim}($reason)${reset}\n")
+                        count += 1
+                    }
+                    if count == 0 {
+                        out.push("  ${green}Inbox zero!${reset}\n")
+                    }
+                } else {
+                    out.push("  ${dim}No cached notifications yet.${reset}\n")
+                }
+            } else {
+                out.push("  ${dim}Pass --db <githelm.db> to inspect cached inbox.${reset}\n")
+            }
+        }
+        3 => {
+            out.push(" ${bold}Git-It Bookmarks (Cached in SQLite)${reset}\n\n")
+            if !db_path.is_empty() {
+                let got = store_get_blood(StoreGetRequest { db_path: db_path.clone(), session_id: 0, key: "git_it_hits" })
+                if got.found {
+                    if (try std.json.decode<GitItDocumentModel>(got.value_json)).ok() is .Some(doc) {
+                        let shown: u64 = 0
+                        for h in doc.hits {
+                            if shown >= 15 { break }
+                            let pin = if h.pinned { "${crimson}★${reset} " } else { "  " }
+                            out.push("  $pin${bold}${h.fullName}${reset}  ${dim}${h.description}${reset}\n")
+                            shown += 1
+                        }
+                        if shown == 0 {
+                            out.push("  ${dim}No Git-It bookmarks cached.${reset}\n")
+                        }
+                    }
+                } else {
+                    out.push("  ${dim}No cached Git-It bookmarks found.${reset}\n")
+                }
+            } else {
+                out.push("  ${dim}Pass --db <githelm.db> to inspect cached bookmarks.${reset}\n")
+            }
+        }
+        _ => {
+            let stats = if !db_path.is_empty() {
+                store_stats_blood(StoreStatsRequest { db_path: db_path.clone(), session_id: 0 })
+            } else {
+                StoreStatsResponse { ok: true, engine: ENGINE_VERSION, entries: 0, last_synced: .None, mem_entries: 0, palette_entries: 0 }
+            }
+            out.push(" ${bold}Engine:${reset} ${green}${ENGINE_VERSION}${reset}\n")
+            out.push(" ${bold}SQLite Cache Entries:${reset} ${stats.entries}\n")
+            let synced = stats.last_synced ?? "never"
+            out.push(" ${bold}Last Synced:${reset} $synced\n")
+            out.push(" ${bold}Modes:${reset} cdylib C-ABI · NDJSON serve · JSON-RPC 2.0 · MCP stdio · Wasm32 · TUI\n")
+        }
+    }
+
+    out.push("${dim}────────────────────────────────────────────────────────────────────────────────${reset}\n")
+    out.push(" ${dim}Keys: [1-4] switch view · [r] refresh · [q] quit${reset}\n")
+    out
+}
+
+/// Runs the Blood Terminal Cockpit (`githelm-engine tui [--snapshot] [--db <path>] [roots...]`).
+pub fn run_tui_blood(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let snapshot = false
+    let db_path = ""
+    let roots: Vec<str> = []
+
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--snapshot" {
+            snapshot = true
+        } else if arg == "--db" && (i + 1) < args.len() {
+            i += 1
+            db_path = args[i].clone()
+        } else {
+            roots.push(arg)
+        }
+        i += 1
+    }
+
+    if snapshot {
+        let frame = render_tui_frame_blood(1, roots, db_path)
+        std.sys.Stdio.write_out(frame)?
+        return 0
+    }
+
+    let active_tab: u64 = 1
+    let input_buf = std.bytes.Bytes.with_capacity(64)
+    loop {
+        std.sys.Stdio.write_out("\x1b[2J\x1b[H")?
+        let frame = render_tui_frame_blood(active_tab, roots.clone(), db_path.clone())
+        std.sys.Stdio.write_out(frame)?
+        std.sys.Stdio.write_out("> ")?
+
+        input_buf.clear()
+        let n = std.sys.Stdio.read_in(mut input_buf)?
+        if n == 0 {
+            break
+        }
+        let cmd = ((try input_buf.to_str()).ok() ?? "").trim()
+        match cmd {
+            "q" | "quit" | "exit" => break
+            "1" => active_tab = 1
+            "2" => active_tab = 2
+            "3" => active_tab = 3
+            "4" => active_tab = 4
+            _ => {}
+        }
+    }
+    0
+}

@@ -88,6 +88,10 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Env,
                     "release-check",
                     "ai-orchestrator",
                     "jsonrpc",
+                    "mcp-stdio",
+                    "tui",
+                    "notif-scheduler",
+                    "wasm32",
                 ],
             }
             std.json.encode(rep)
@@ -455,6 +459,24 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Env,
         "jsonrpc" => {
             dispatch_jsonrpc_blood(payload)
         }
+        "mcp-message" => {
+            handle_mcp_message_blood(payload) ?? ""
+        }
+        "notif-poll-tick" => {
+            let req = std.json.decode<NotifPollTickRequest>(payload)?
+            std.json.encode(notif_poll_tick_blood(req))
+        }
+        "notif-dedupe" => {
+            let req = std.json.decode<NotifDedupeRequest>(payload)?
+            let (toasts, seen_count) = dedupe_notifications_blood(req.db_path, req.notifications.clone(), req.desktop_notifications)
+            std.json.encode(NotifPollTickResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                notifications: req.notifications,
+                toasts: toasts,
+                seen_count: seen_count,
+            })
+        }
         _ => {
             let err = ErrorReport {
                 ok: false,
@@ -529,6 +551,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     match cmd {
         "serve" => run_serve_loop()?
+        "mcp" => run_mcp_stdio_loop()?
+        "tui" => run_tui_blood(args)?
         "rebase-seq" => {
             let src = if args.get_view(1) is .Some(v) { v.to_owned() } else { return 2 }
             let dst = if args.get_view(2) is .Some(v) { v.to_owned() } else { return 2 }
@@ -552,7 +576,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             write_json_line(std.json.encode(res))?
             0
         }
-        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" | "store-open" | "store-put" | "store-get" | "store-stats" | "store-meta-put" | "store-meta-get" | "palette-sync" | "palette-query" | "parse-workflow-inputs" | "parse-repo" | "parse-issue" | "parse-commit-summary" | "parse-release" | "parse-notification" | "format-user-event" | "parse-dependabot-alerts" | "parse-secret-alerts" | "parse-code-alerts" | "summarize-security-status" | "merge-repo-topics" | "build-asset-upload-url" | "sanitize-artifact-filename" | "parse-deep-link" | "dismiss-reasons" | "parse-topic-list" | "workspace-audit" | "validate-release-tag" | "validate-actions-key" | "gitit-upsert" | "gitit-remove" | "gitit-filter" | "vault-load" | "vault-save" | "vault-protect" | "vault-unprotect" | "vault-probe-gh" | "vault-read-gitit-local" | "seal-github-secret" | "github-api" | "verify-token" | "oauth-device-start" | "oauth-device-poll" | "check-updates" | "gitit-remote-fetch" | "gitit-remote-upsert" | "gitit-remote-remove" | "fetch-wiki" | "download-artifact" | "ai-detect-providers" | "ai-ask" | "ai-diagnose-ci" | "jsonrpc" => {
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" | "store-open" | "store-put" | "store-get" | "store-stats" | "store-meta-put" | "store-meta-get" | "palette-sync" | "palette-query" | "parse-workflow-inputs" | "parse-repo" | "parse-issue" | "parse-commit-summary" | "parse-release" | "parse-notification" | "format-user-event" | "parse-dependabot-alerts" | "parse-secret-alerts" | "parse-code-alerts" | "summarize-security-status" | "merge-repo-topics" | "build-asset-upload-url" | "sanitize-artifact-filename" | "parse-deep-link" | "dismiss-reasons" | "parse-topic-list" | "workspace-audit" | "validate-release-tag" | "validate-actions-key" | "gitit-upsert" | "gitit-remove" | "gitit-filter" | "vault-load" | "vault-save" | "vault-protect" | "vault-unprotect" | "vault-probe-gh" | "vault-read-gitit-local" | "seal-github-secret" | "github-api" | "verify-token" | "oauth-device-start" | "oauth-device-poll" | "check-updates" | "gitit-remote-fetch" | "gitit-remote-upsert" | "gitit-remote-remove" | "fetch-wiki" | "download-artifact" | "ai-detect-providers" | "ai-ask" | "ai-diagnose-ci" | "jsonrpc" | "mcp-message" | "notif-poll-tick" | "notif-dedupe" => {
             let raw = read_payload(args, 1)?
             write_json_line(handle_engine_command(cmd, raw)?)?
             0

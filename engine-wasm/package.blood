@@ -1,0 +1,6 @@
+Package {
+    name: "githelm_wasm"
+    ffi: Ffi {
+        symbols: ["githelm_wasm_*"]
+    }
+}

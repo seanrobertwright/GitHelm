@@ -279,31 +279,22 @@ export default function App() {
     };
   }, []);
 
-  // Live 60-second background polling + zero-noise OS desktop toasts (humans only)
+  // Subscribe to Blood-driven background notification poller events (replaces 60s React setInterval)
   useEffect(() => {
     if (!activeAccount || !isTauriRuntime()) return;
-    const interval = setInterval(async () => {
-      try {
-        const fresh = await api.getNotifications();
-        setNotifications(fresh);
-        if (settings.desktop_notifications !== false) {
-          for (const item of fresh) {
-            if (item.unread && item.bucket !== 'bot' && !seenNotifIdsRef.current.has(item.id)) {
-              seenNotifIdsRef.current.add(item.id);
-              await api.sendDesktopToast(
-                `GitHelm · ${item.repo_full_name}`,
-                `${item.subject_title} (${item.reason})`,
-              );
-            }
-          }
-        }
-        for (const item of fresh) seenNotifIdsRef.current.add(item.id);
-      } catch {
-        // stay quiet while offline
+    let unlisten: (() => void) | undefined;
+    listen<NotificationItem[]>('githelm://notifications-updated', (ev) => {
+      if (Array.isArray(ev.payload)) {
+        setNotifications(ev.payload);
+        for (const item of ev.payload) seenNotifIdsRef.current.add(item.id);
       }
-    }, 60_000);
-    return () => clearInterval(interval);
-  }, [activeAccount?.login, settings.desktop_notifications]);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [activeAccount?.login]);
 
   // Pointer-based Drag-to-Split (works reliably on Windows WebView2, macOS & Linux)
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { callBloodWasm } from './bloodWasm';
 import type {
   AccountPublic,
   AiProviderStatus,
@@ -516,6 +517,14 @@ export const api = {
     limit = 25,
   ): Promise<SearchResponse> => {
     if (!isTauriRuntime()) {
+      const t0 = performance.now();
+      const wasmRes = await callBloodWasm<SearchResponse>(
+        'search',
+        JSON.stringify({ query, limit, items }),
+      );
+      if (wasmRes?.ok) {
+        return { ...wasmRes, elapsed_ms: performance.now() - t0 };
+      }
       const q = query.trim().toLowerCase();
       const matches = items
         .filter((i) => !q || i.title.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q))
@@ -532,7 +541,7 @@ export const api = {
         engine: 'browser-fallback',
         total_scanned: items.length,
         matches,
-        elapsed_ms: 0.2,
+        elapsed_ms: performance.now() - t0,
       };
     }
     return call<SearchResponse>('blood_fuzzy_search', { query, limit, items });
