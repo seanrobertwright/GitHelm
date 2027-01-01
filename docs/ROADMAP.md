@@ -19,8 +19,9 @@
 | **v0.2.0 Hardening** | `SHIPPED` | `d0d2ebe` (#8) | Modularized `src-tauri/src/commands/`, strict production CSP in `tauri.conf.json`, expanded Vitest + Rust unit tests |
 | **Wave 6** | `SHIPPED` | `b9059b0` (#9) | Local Git Power Tools: granular file staging, staged-only commits & Amend, Stash Manager, Local Commit History + Cherry-Pick, in-app Merge Conflict Resolver |
 | **Signed Auto-Updater** | `SHIPPED` (`v0.2.0`) | `8a0a603` (#10), `ec26576` (#11) | `tauri-plugin-updater` with live download progress, signed `.sig` + `latest.json` release artifacts |
-| **Wave 7** | `ON MAIN (UNRELEASED)` | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
-| **Wave 8** | `ON MAIN (UNRELEASED)` | #14, #15, Slice 8.3 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
+| **Wave 7** | `SHIPPED` (`v0.3.0`) | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
+| **Wave 8** | `SHIPPED` (`v0.3.0`) | #14, #15, #16 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
+| **Wave 9.1** | `SHIPPED` (`v0.3.0`) | `c683dd5` (#19) | Git Worktree Manager (1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls |
 
 ---
 
@@ -28,14 +29,14 @@
 
 Before or alongside Wave 8, close out the pending launch items from [`docs/LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md):
 
-- [ ] Document Wave 7 in `CHANGELOG.md` and bump versions (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`) to `0.3.0`.
+- [x] Document Wave 7, Wave 8 & Wave 9.1 in `CHANGELOG.md` and bump versions (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`) to `0.3.0`.
 - [ ] Optional: register branded GitHelm GitHub OAuth App (Device Flow) and wire default Client ID in `src-tauri/src/models.rs`.
 - [ ] Capture 2–3 crisp screenshots + a 30s demo GIF (Morning Briefing + `Ctrl+K`, Split View + AI PR Summary, Floating Tray + Chrome Clipper).
 - [ ] Flip `seanrobertwright/GitHelm` from Private → Public and cut `v0.3.0` release tag so GitHub Actions builds signed `.msi`/`.exe`, `.dmg`, and `.AppImage`/`.deb`.
 
 ---
 
-## 3. Wave 8 (`ON MAIN (UNRELEASED)`) — CI/CD Command Deck & Release Studio
+## 3. Wave 8 (`SHIPPED` — `v0.3.0`) — CI/CD Command Deck & Release Studio
 
 ### Why Wave 8 Matters
 Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-run button — and Releases are read-only (`list_releases`). Whenever CI turns red, a manual workflow needs triggering, or a release needs to be drafted and published, you are forced back into a browser tab. **Wave 8 eliminates the CI/CD and Release browser-tab leak.**

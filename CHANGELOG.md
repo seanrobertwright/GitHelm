@@ -2,6 +2,24 @@
 
 All notable changes to **GitHelm** are documented in this file.
 
+## [0.3.0] — 2026-12-31
+
+### Added
+- **Wave 7 — Blood Cross-Repo Local Full-Text Code Search:** Expanded the native Blood engine (`engine/src/code_search.blood`) with sub-millisecond cross-repo local full-text code search and a dedicated **Code Search (Blood)** sub-tab in Local Workshop.
+- **Wave 8 — CI/CD Command Deck & Release Studio:**
+  - **Native CI Job Log Viewer & AI Failure Diagnosis:** Stream GitHub Actions job logs inline with ANSI SGR color rendering, line numbers, live search filter, **Jump to First Error**, copy, and 1-click **Diagnose Failure with AI** fed with the exact failing log tail; clicking any CI check pill in a PR jumps straight to its live logs in **Split View**.
+  - **Workflow Controls & Build Artifacts:** Trigger manual `workflow_dispatch` runs with dynamic YAML-parsed inputs (`string`/`boolean`/`choice`), **Cancel** active runs, **Re-run Failed Jobs**, and download build artifacts (`.zip`) directly to your Downloads folder.
+  - **Release Studio & Local Git Tag Manager:** Create, edit, publish draft, and delete GitHub Releases in-app with **Auto-Generate Notes** (GitHub API + Zero-Key AI), Write/Preview Markdown toggle, and local release asset uploads — plus a **Tags** sub-tab in Local Workshop to create, push, and delete local git tags.
+- **Wave 9.1 — Git Worktree Manager & Multi-Remote / Pull-Rebase Controls:**
+  - Spin up isolated Git worktrees on separate branches with auto-suggested sibling paths, prune stale metadata, and 1-click launch into **Antigravity**, **VS Code**, **Terminal**, or **Explorer** for parallel AI coding agent sessions.
+  - Manage multiple remotes (`origin`, `upstream`, etc.) with **Fetch All (`--prune`)**, **Pull (`--rebase`)**, and **Pull (Merge)**.
+- **Formal Roadmap:** Added `docs/ROADMAP.md` linked from `README.md`.
+
+### Fixed
+- **GitHub Flavored Markdown HTML & Relative Assets:** Wired `rehype-raw` + `rehype-sanitize` (GitHub-safe schema), relative image/link resolution against `raw.githubusercontent.com` / `github.com`, heading slug `#anchor` scrolling, and inline shields.io badge rendering.
+- **Local Git Tag Listing:** Fixed `git tag --format` unit-separator delimiter so tag name, short SHA, message, and date parse cleanly across all Git versions.
+- **Test Coverage:** Expanded Vitest suite to 21 passing tests and Rust unit tests to 12 passing tests.
+
 ## [0.2.0] — 2026-12-31
 
 ### Added
