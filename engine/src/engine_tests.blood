@@ -213,3 +213,80 @@ test "blood cross-repo symbol indexer extracts functions, structs, and interface
         assert filtered.symbols[0].name == "BloodWorker"
     }
 }
+
+test "blood phase 2 git parsers handle remotes, config, stashes, commits, tags, worktrees, and rebase todo" {
+    assert parse_github_full_name_from_remote_blood("https://github.com/seanrobertwright/GitHelm.git") is .Some("seanrobertwright/GitHelm")
+    assert parse_github_full_name_from_remote_blood("git@github.com:anomalyco/blood.git") is .Some("anomalyco/blood")
+    assert parse_github_full_name_from_remote_blood("https://gitlab.com/org/repo.git") is .None
+
+    let cfg = "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = git@github.com:seanrobertwright/GitHelm.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+    assert parse_origin_url_from_git_config_blood(cfg) is .Some("git@github.com:seanrobertwright/GitHelm.git")
+
+    let stashes = parse_stash_list_blood("stash@{0}\x1fWIP on main\x1f2 hours ago\n")
+    assert stashes.stashes.len() == 1
+    assert stashes.stashes[0].stash_ref == "stash@{0}"
+
+    let commits = parse_local_commit_log_blood("abcdef123456\x1fabcdef1\x1fMerge feat\x1fSean\x1f5m ago\x1fHEAD -> main, origin/main\x1f111 222\n")
+    assert commits.commits.len() == 1
+    assert commits.commits[0].is_merge
+    assert commits.commits[0].refs.len() == 2
+
+    let tags = parse_local_tag_list_blood("v0.4.0\x1facc280d\x1fRelease\x1f2027-01-01\n")
+    assert tags.tags.len() == 1
+    assert tags.tags[0].name == "v0.4.0"
+
+    let wts = parse_worktree_porcelain_blood("worktree E:/Projects/GitHelm\nHEAD 5f04edb123\nbranch refs/heads/main\n\nworktree E:/Projects/GitHelm-wt\nHEAD 9999999123\ndetached\nlocked\n")
+    assert wts.worktrees.len() == 2
+    assert wts.worktrees[0].is_main
+    assert wts.worktrees[1].is_detached
+    assert wts.worktrees[1].is_locked
+
+    let remotes = parse_remote_list_blood("origin\thttps://github.com/a/b.git (fetch)\norigin\thttps://github.com/a/b.git (push)\n")
+    assert remotes.remotes.len() == 1
+    assert remotes.remotes[0].fetch_url == "https://github.com/a/b.git"
+
+    let good_todo = format_rebase_todo_blood([
+        RebasePlanEntryBlood { sha: "1111111", action: "reword", new_message: .Some("feat: clean") },
+        RebasePlanEntryBlood { sha: "2222222", action: "fixup", new_message: .None },
+    ])
+    assert good_todo.ok
+    assert good_todo.todo == "reword 1111111\nfixup 2222222\n"
+
+    let bad_todo = format_rebase_todo_blood([
+        RebasePlanEntryBlood { sha: "1111111", action: "squash", new_message: .None },
+    ])
+    assert !bad_todo.ok
+}
+
+test "blood native rebase editors and gitignore-aware grep work in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tmp/rb")?
+        std.sys.write_text("/tmp/rb/todo.txt", "pick 1111111\n")?
+        assert run_rebase_seq_editor("/tmp/rb/todo.txt", "/tmp/rb/git-todo") == 0
+        assert std.sys.Fs.read_text("/tmp/rb/git-todo")? == "pick 1111111\n"
+
+        std.sys.write_text("/tmp/rb/counter.txt", "0")?
+        std.sys.write_text("/tmp/rb/msg-0.txt", "feat: reworded\n")?
+        assert run_rebase_msg_editor("/tmp/rb", "/tmp/rb/COMMIT_EDITMSG") == 0
+        assert std.sys.Fs.read_text("/tmp/rb/COMMIT_EDITMSG")? == "feat: reworded\n"
+        assert std.sys.Fs.read_text("/tmp/rb/counter.txt")? == "1"
+
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.write_text("/repo/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.write_text("/repo/.gitignore", "generated/\n*.tmp\n")?
+        std.sys.Fs.make_dir_all("/repo/generated")?
+        std.sys.write_text("/repo/generated/out.ts", "const needle = 1;\n")?
+        std.sys.write_text("/repo/scratch.tmp", "const needle = 2;\n")?
+        std.sys.write_text("/repo/real.ts", "export const needle = 3;\n")?
+
+        let grep_res = run_code_grep(CodeGrepQuery {
+            query: "needle",
+            roots: ["/repo"],
+            case_sensitive: false,
+            limit: 10,
+            max_depth: 5,
+        })
+        assert grep_res.matches.len() == 1
+        assert grep_res.matches[0].rel_path == "real.ts"
+    }
+}

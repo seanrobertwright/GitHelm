@@ -1142,6 +1142,38 @@ index 1111111..2222222 100644
                 .expect("in-process cdylib health call");
             assert!(raw.contains("\"ok\":true"));
             assert!(raw.contains("\"blood-0.0.29\""));
+
+            // Exercise Phase 2 Blood parsers & native git-action execution in-process.
+            let stashes = blood_engine::parse_stash_list_with_blood(
+                "stash@{0}\x1fWIP on main\x1f2m ago\n",
+            )
+            .await;
+            assert_eq!(stashes.len(), 1);
+            assert_eq!(stashes[0].stash_ref, "stash@{0}");
+
+            let wts = blood_engine::parse_worktree_porcelain_with_blood(
+                "worktree E:/Projects/GitHelm\nHEAD 5f04edb123\nbranch refs/heads/main\n",
+            )
+            .await;
+            assert_eq!(wts.len(), 1);
+            assert_eq!(wts[0].branch, "main");
+
+            let todo = blood_engine::format_rebase_todo_with_blood(&[
+                crate::models::RebasePlanEntry {
+                    sha: "1111111".to_string(),
+                    action: "reword".to_string(),
+                    new_message: Some("feat: blood".to_string()),
+                },
+            ])
+            .await
+            .expect("blood rebase todo");
+            assert_eq!(todo, "reword 1111111\n");
+
+            let git_ver = blood_engine::run_git_action_with_blood("", &["--version"], None)
+                .await
+                .expect("blood git-action available")
+                .expect("git --version succeeded");
+            assert!(git_ver.to_ascii_lowercase().contains("git version"));
         }
     }
 }

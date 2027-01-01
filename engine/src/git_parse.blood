@@ -225,3 +225,483 @@ pub fn parse_diff_hunks_blood(raw_diff: str) -> ParsedHunksResponse {
         hunks,
     }
 }
+
+/// One stash entry parsed from `git stash list --pretty=%gd%x1f%s%x1f%cr`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedStashEntry {
+    pub stash_ref: str
+    pub message: str
+    pub relative_time: str
+}
+
+/// Response for `githelm-engine parse-stashes`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedStashesResponse {
+    pub ok: bool
+    pub engine: str
+    pub stashes: Vec<ParsedStashEntry>
+}
+
+/// One local commit parsed from `git log --pretty=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%D%x1f%P`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedCommitItem {
+    pub sha: str
+    pub short_sha: str
+    pub summary: str
+    pub author: str
+    pub relative_time: str
+    pub refs: Vec<str>
+    pub is_merge: bool
+}
+
+/// Response for `githelm-engine parse-commits`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedCommitsResponse {
+    pub ok: bool
+    pub engine: str
+    pub commits: Vec<ParsedCommitItem>
+}
+
+/// One local tag parsed from `git tag -l --format=...`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedTagItem {
+    pub name: str
+    pub short_sha: str
+    pub message: str
+    pub date: str
+}
+
+/// Response for `githelm-engine parse-tags`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedTagsResponse {
+    pub ok: bool
+    pub engine: str
+    pub tags: Vec<ParsedTagItem>
+}
+
+/// One worktree parsed from `git worktree list --porcelain`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedWorktreeItem {
+    pub path: str
+    pub head_sha: str
+    pub branch: str
+    pub is_main: bool
+    pub is_bare: bool
+    pub is_detached: bool
+    pub is_locked: bool
+    pub prunable: bool
+}
+
+/// Response for `githelm-engine parse-worktrees`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedWorktreesResponse {
+    pub ok: bool
+    pub engine: str
+    pub worktrees: Vec<ParsedWorktreeItem>
+}
+
+/// One git remote parsed from `git remote -v`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedRemoteItem {
+    pub name: str
+    pub fetch_url: str
+    pub push_url: str
+}
+
+/// Response for `githelm-engine parse-remotes`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedRemotesResponse {
+    pub ok: bool
+    pub engine: str
+    pub remotes: Vec<ParsedRemoteItem>
+}
+
+/// One commit row for Interactive Rebase Studio.
+@derive(std.Json, Eq, Show)
+pub struct ParsedRebaseCommitItem {
+    pub sha: str
+    pub short_sha: str
+    pub summary: str
+    pub author: str
+    pub relative_time: str
+}
+
+/// Response for `githelm-engine parse-rebase-commits`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedRebaseCommitsResponse {
+    pub ok: bool
+    pub engine: str
+    pub commits: Vec<ParsedRebaseCommitItem>
+}
+
+/// Response for `githelm-engine parse-remote-slug`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedRemoteSlugResponse {
+    pub ok: bool
+    pub engine: str
+    pub full_name: Option<str>
+}
+
+priv fn split_unit_sep(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == 31 {
+            out.push(line[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(line[start..line.len()].clone())
+    out
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '\r') {
+            i += 1
+        }
+        let start = i
+        while i < n && line.byte(i) != ' ' && line.byte(i) != '\t' && line.byte(i) != '\r' {
+            i += 1
+        }
+        if i > start {
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+/// Extracts `owner/repo` from HTTPS or SSH GitHub remote URLs.
+pub fn parse_github_full_name_from_remote_blood(remote_url: str) -> Option<str> {
+    let trimmed = remote_url.trim()
+    let no_git = if trimmed.ends_with(".git") {
+        trimmed[0..(trimmed.len() - 4)].clone()
+    } else {
+        trimmed
+    }
+    let after = if (try no_git.find("github.com/")).ok() is .Some(idx) {
+        no_git[(idx + 11)..no_git.len()].clone()
+    } else if (try no_git.find("github.com:")).ok() is .Some(idx) {
+        no_git[(idx + 11)..no_git.len()].clone()
+    } else {
+        return .None
+    }
+    let parts: Vec<str> = []
+    for seg in after.split("/") {
+        let s = seg.trim()
+        if !s.is_empty() {
+            parts.push(s)
+        }
+    }
+    if parts.len() >= 2 {
+        let owner = parts[0].clone()
+        let repo = parts[1].clone()
+        .Some("$owner/$repo")
+    } else {
+        .None
+    }
+}
+
+/// Reads `[remote "origin"]` `url = ...` directly from `.git/config` bytes without spawning `git`.
+pub fn parse_origin_url_from_git_config_blood(config_text: str) -> Option<str> {
+    let in_origin = false
+    for raw_line in config_text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") {
+            in_origin = line == "[remote \"origin\"]"
+            continue
+        }
+        if in_origin {
+            if (try line.find("=")).ok() is .Some(eq_pos) {
+                let key = std.text.ascii_lower_str(line[0..eq_pos].trim())
+                if key == "url" {
+                    let val = line[(eq_pos + 1)..line.len()].trim()
+                    if !val.is_empty() {
+                        return .Some(val)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Parses `git stash list --pretty=%gd%x1f%s%x1f%cr`.
+pub fn parse_stash_list_blood(raw: str) -> ParsedStashesResponse {
+    let stashes: Vec<ParsedStashEntry> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = split_unit_sep(trimmed)
+        if parts.len() < 3 {
+            continue
+        }
+        stashes.push(ParsedStashEntry {
+            stash_ref: parts[0].trim(),
+            message: parts[1].trim(),
+            relative_time: parts[2].trim(),
+        })
+    }
+    ParsedStashesResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        stashes,
+    }
+}
+
+/// Parses `git log --pretty=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%D%x1f%P`.
+pub fn parse_local_commit_log_blood(raw: str) -> ParsedCommitsResponse {
+    let commits: Vec<ParsedCommitItem> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = split_unit_sep(trimmed)
+        if parts.len() < 7 {
+            continue
+        }
+        let refs: Vec<str> = []
+        for r in parts[5].split(",") {
+            let rt = r.trim()
+            if !rt.is_empty() {
+                refs.push(rt)
+            }
+        }
+        let parents = split_ws_tokens(parts[6].clone())
+        commits.push(ParsedCommitItem {
+            sha: parts[0].trim(),
+            short_sha: parts[1].trim(),
+            summary: parts[2].trim(),
+            author: parts[3].trim(),
+            relative_time: parts[4].trim(),
+            refs,
+            is_merge: parents.len() > 1,
+        })
+    }
+    ParsedCommitsResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        commits,
+    }
+}
+
+/// Parses `git tag -l --format=%(refname:short)%x1f%(objectname:short)%x1f%(subject)%x1f%(creatordate:short)`.
+pub fn parse_local_tag_list_blood(raw: str) -> ParsedTagsResponse {
+    let tags: Vec<ParsedTagItem> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = split_unit_sep(trimmed)
+        if parts.is_empty() {
+            continue
+        }
+        let name = parts[0].trim()
+        if name.is_empty() {
+            continue
+        }
+        let short_sha = if parts.get_view(1) is .Some(v) { v.to_owned().trim() } else { "" }
+        let message = if parts.get_view(2) is .Some(v) { v.to_owned().trim() } else { "" }
+        let date = if parts.get_view(3) is .Some(v) { v.to_owned().trim() } else { "" }
+        tags.push(ParsedTagItem {
+            name,
+            short_sha,
+            message,
+            date,
+        })
+    }
+    ParsedTagsResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        tags,
+    }
+}
+
+/// Parses `git worktree list --porcelain`.
+pub fn parse_worktree_porcelain_blood(raw: str) -> ParsedWorktreesResponse {
+    let items: Vec<ParsedWorktreeItem> = []
+    let has_cur = false
+    let cur_path = ""
+    let cur_sha = ""
+    let cur_branch = ""
+    let cur_main = false
+    let cur_bare = false
+    let cur_detached = false
+    let cur_locked = false
+    let cur_prunable = false
+
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            if has_cur {
+                items.push(ParsedWorktreeItem {
+                    path: cur_path.clone(),
+                    head_sha: cur_sha.clone(),
+                    branch: cur_branch.clone(),
+                    is_main: cur_main,
+                    is_bare: cur_bare,
+                    is_detached: cur_detached,
+                    is_locked: cur_locked,
+                    prunable: cur_prunable,
+                })
+                has_cur = false
+            }
+            continue
+        }
+        if trimmed.starts_with("worktree ") {
+            if has_cur {
+                items.push(ParsedWorktreeItem {
+                    path: cur_path.clone(),
+                    head_sha: cur_sha.clone(),
+                    branch: cur_branch.clone(),
+                    is_main: cur_main,
+                    is_bare: cur_bare,
+                    is_detached: cur_detached,
+                    is_locked: cur_locked,
+                    prunable: cur_prunable,
+                })
+            }
+            has_cur = true
+            cur_path = trimmed[9..trimmed.len()].trim()
+            cur_sha = ""
+            cur_branch = ""
+            cur_main = items.is_empty()
+            cur_bare = false
+            cur_detached = false
+            cur_locked = false
+            cur_prunable = false
+        } else if has_cur {
+            if trimmed.starts_with("HEAD ") {
+                let sha = trimmed[5..trimmed.len()].trim()
+                cur_sha = if sha.len() >= 7 { sha[0..7].clone() } else { sha }
+            } else if trimmed.starts_with("branch ") {
+                let b = trimmed[7..trimmed.len()].trim()
+                cur_branch = if b.starts_with("refs/heads/") {
+                    b[11..b.len()].clone()
+                } else {
+                    b
+                }
+            } else if trimmed == "bare" {
+                cur_bare = true
+            } else if trimmed == "detached" {
+                cur_detached = true
+                if cur_branch.is_empty() {
+                    cur_branch = "(detached)"
+                }
+            } else if trimmed == "locked" || trimmed.starts_with("locked ") {
+                cur_locked = true
+            } else if trimmed == "prunable" || trimmed.starts_with("prunable ") {
+                cur_prunable = true
+            }
+        }
+    }
+
+    if has_cur {
+        items.push(ParsedWorktreeItem {
+            path: cur_path,
+            head_sha: cur_sha,
+            branch: cur_branch,
+            is_main: cur_main,
+            is_bare: cur_bare,
+            is_detached: cur_detached,
+            is_locked: cur_locked,
+            prunable: cur_prunable,
+        })
+    }
+
+    ParsedWorktreesResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        worktrees: items,
+    }
+}
+
+/// Parses `git remote -v` preserving declaration order.
+pub fn parse_remote_list_blood(raw: str) -> ParsedRemotesResponse {
+    let order: Vec<str> = []
+    let fetch_map: Map<str, str> = Map.new()
+    let push_map: Map<str, str> = Map.new()
+
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let toks = split_ws_tokens(trimmed)
+        if toks.len() < 2 {
+            continue
+        }
+        let name = toks[0].clone()
+        let url = toks[1].clone()
+        let kind = if toks.get_view(2) is .Some(v) { v.to_owned() } else { "" }
+
+        if !fetch_map.contains(name) && !push_map.contains(name) {
+            order.push(name.clone())
+        }
+        if kind.contains("push") {
+            push_map.insert(name, url)
+        } else {
+            fetch_map.insert(name, url)
+        }
+    }
+
+    let remotes: Vec<ParsedRemoteItem> = []
+    for name in order {
+        let fetch_url = match fetch_map.get_view(name) {
+            .Some(v) => v.to_owned()
+            .None => ""
+        }
+        let push_url = match push_map.get_view(name) {
+            .Some(v) => v.to_owned()
+            .None => ""
+        }
+        remotes.push(ParsedRemoteItem {
+            name: name.clone(),
+            fetch_url,
+            push_url,
+        })
+    }
+
+    ParsedRemotesResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        remotes,
+    }
+}
+
+/// Parses `git log --reverse --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ar` for Rebase Studio.
+pub fn parse_rebase_commits_blood(raw: str) -> ParsedRebaseCommitsResponse {
+    let commits: Vec<ParsedRebaseCommitItem> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = split_unit_sep(trimmed)
+        if parts.len() < 5 {
+            continue
+        }
+        commits.push(ParsedRebaseCommitItem {
+            sha: parts[0].clone(),
+            short_sha: parts[1].clone(),
+            summary: parts[2].clone(),
+            author: parts[3].clone(),
+            relative_time: parts[4].clone(),
+        })
+    }
+    ParsedRebaseCommitsResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        commits,
+    }
+}

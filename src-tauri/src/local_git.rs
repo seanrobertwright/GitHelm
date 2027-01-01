@@ -1,5 +1,9 @@
 use crate::blood_engine::{
-    parse_diff_hunks_with_blood, parse_porcelain_status_with_blood, scan_roots_with_blood,
+    batch_fetch_with_blood, format_rebase_todo_with_blood, hydrate_workspace_with_blood,
+    locate_blood_engine_binary, parse_diff_hunks_with_blood, parse_local_commit_log_with_blood,
+    parse_local_tag_list_with_blood, parse_porcelain_status_with_blood,
+    parse_rebase_commits_with_blood, parse_remote_list_with_blood, parse_stash_list_with_blood,
+    parse_worktree_porcelain_with_blood, run_git_action_with_blood, scan_roots_with_blood,
 };
 use crate::models::{
     LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalFileHunksResponse,
@@ -12,6 +16,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    if let Some(blood_res) = run_git_action_with_blood(repo_path, args, None).await {
+        return blood_res;
+    }
+
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo_path)
@@ -49,6 +57,10 @@ pub fn parse_github_full_name_from_remote(remote_url: &str) -> Option<String> {
 }
 
 pub async fn scan_local_repositories(roots: &[String]) -> (Vec<LocalRepoStatus>, f64, bool) {
+    if let Some((repos, ms)) = hydrate_workspace_with_blood(roots).await {
+        return (repos, ms, true);
+    }
+
     let (discovered, scan_ms, used_blood) = scan_roots_with_blood(roots).await;
     let mut results = Vec::with_capacity(discovered.len());
 
@@ -246,7 +258,7 @@ pub async fn list_stashes(repo_path: &str) -> Result<Vec<LocalStashEntry>, Strin
     let out = run_git(repo_path, &["stash", "list", "--pretty=%gd%x1f%s%x1f%cr"])
         .await
         .unwrap_or_default();
-    Ok(parse_stash_list(&out))
+    Ok(parse_stash_list_with_blood(&out).await)
 }
 
 pub async fn create_stash(
@@ -324,7 +336,7 @@ pub async fn list_local_commits(
     )
     .await
     .unwrap_or_default();
-    Ok(parse_local_commit_log(&out))
+    Ok(parse_local_commit_log_with_blood(&out).await)
 }
 
 pub async fn get_local_commit_diff(repo_path: &str, sha: &str) -> Result<String, String> {
@@ -422,7 +434,7 @@ pub async fn list_local_tags(repo_path: &str) -> Result<Vec<LocalTagItem>, Strin
         ],
     )
     .await?;
-    Ok(parse_local_tag_list(&out))
+    Ok(parse_local_tag_list_with_blood(&out).await)
 }
 
 pub async fn create_local_tag(
@@ -516,7 +528,7 @@ pub fn parse_worktree_porcelain(raw: &str) -> Vec<LocalWorktreeItem> {
 
 pub async fn list_worktrees(repo_path: &str) -> Result<Vec<LocalWorktreeItem>, String> {
     let out = run_git(repo_path, &["worktree", "list", "--porcelain"]).await?;
-    Ok(parse_worktree_porcelain(&out))
+    Ok(parse_worktree_porcelain_with_blood(&out).await)
 }
 
 pub async fn add_worktree(
@@ -604,7 +616,7 @@ pub fn parse_remote_list(raw: &str) -> Vec<LocalRemoteItem> {
 
 pub async fn list_remotes(repo_path: &str) -> Result<Vec<LocalRemoteItem>, String> {
     let out = run_git(repo_path, &["remote", "-v"]).await?;
-    Ok(parse_remote_list(&out))
+    Ok(parse_remote_list_with_blood(&out).await)
 }
 
 pub async fn add_remote(repo_path: &str, name: &str, url: &str) -> Result<String, String> {
@@ -734,6 +746,10 @@ async fn run_git_with_stdin(
     args: &[&str],
     stdin_data: &str,
 ) -> Result<String, String> {
+    if let Some(blood_res) = run_git_action_with_blood(repo_path, args, Some(stdin_data)).await {
+        return blood_res;
+    }
+
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo_path)
@@ -1094,7 +1110,9 @@ pub async fn get_rebase_state(
         (base, raw)
     };
 
-    let commits = parse_rebase_commits(&log_raw);
+    let commits = parse_rebase_commits_with_blood(&log_raw)
+        .await
+        .unwrap_or_else(|| parse_rebase_commits(&log_raw));
 
     Ok(LocalRebaseState {
         in_progress: false,
@@ -1114,7 +1132,7 @@ pub async fn start_interactive_rebase(
     base_commit: Option<&str>,
     entries: &[RebasePlanEntry],
 ) -> Result<String, String> {
-    let todo_content = format_rebase_todo(entries)?;
+    let todo_content = format_rebase_todo_with_blood(entries).await?;
 
     let unique = format!(
         "githelm-rebase-{}-{}",
@@ -1161,6 +1179,12 @@ pub async fn start_interactive_rebase(
         }
     }
 
+    let native_blood_exe = locate_blood_engine_binary().filter(|p| {
+        std::fs::metadata(p)
+            .map(|m| m.len() >= 1024)
+            .unwrap_or(false)
+    });
+
     let has_custom_messages = editor_messages.iter().any(|m| m.is_some());
     let editor_cmd = if has_custom_messages {
         for (i, msg) in editor_messages.iter().enumerate() {
@@ -1174,25 +1198,37 @@ pub async fn start_interactive_rebase(
         std::fs::write(&counter_file, "0")
             .map_err(|e| format!("Failed writing rebase counter: {e}"))?;
 
-        let script_path = temp_dir.join("editor.sh");
         let dir_posix = to_posix_path(&temp_dir);
-        let script = format!(
-            "#!/bin/sh\n\
-            IDX=$(cat \"{dir_posix}/counter.txt\")\n\
-            NEXT=$((IDX + 1))\n\
-            printf \"%s\" \"$NEXT\" > \"{dir_posix}/counter.txt\"\n\
-            if [ -f \"{dir_posix}/msg-$IDX.txt\" ]; then\n\
-              cp \"{dir_posix}/msg-$IDX.txt\" \"$1\"\n\
-            fi\n"
-        );
-        std::fs::write(&script_path, script)
-            .map_err(|e| format!("Failed writing rebase editor script: {e}"))?;
-        format!("sh \"{}\"", to_posix_path(&script_path))
+        if let Some(ref exe) = native_blood_exe {
+            format!("\"{}\" rebase-msg \"{}\"", to_posix_path(exe), dir_posix)
+        } else {
+            let script_path = temp_dir.join("editor.sh");
+            let script = format!(
+                "#!/bin/sh\n\
+                IDX=$(cat \"{dir_posix}/counter.txt\")\n\
+                NEXT=$((IDX + 1))\n\
+                printf \"%s\" \"$NEXT\" > \"{dir_posix}/counter.txt\"\n\
+                if [ -f \"{dir_posix}/msg-$IDX.txt\" ]; then\n\
+                  cp \"{dir_posix}/msg-$IDX.txt\" \"$1\"\n\
+                fi\n"
+            );
+            std::fs::write(&script_path, script)
+                .map_err(|e| format!("Failed writing rebase editor script: {e}"))?;
+            format!("sh \"{}\"", to_posix_path(&script_path))
+        }
     } else {
         "true".to_string()
     };
 
-    let seq_editor = format!("cp \"{}\"", to_posix_path(&todo_file));
+    let seq_editor = if let Some(ref exe) = native_blood_exe {
+        format!(
+            "\"{}\" rebase-seq \"{}\"",
+            to_posix_path(exe),
+            to_posix_path(&todo_file)
+        )
+    } else {
+        format!("cp \"{}\"", to_posix_path(&todo_file))
+    };
 
     let mut cmd = Command::new("git");
     cmd.arg("-C")
@@ -1269,6 +1305,10 @@ pub async fn skip_rebase(repo_path: &str) -> Result<String, String> {
 }
 
 pub async fn batch_fetch_repos(repo_paths: &[String]) -> Vec<BatchRepoOpResult> {
+    if let Some(blood_results) = batch_fetch_with_blood(repo_paths).await {
+        return blood_results;
+    }
+
     let mut handles = Vec::with_capacity(repo_paths.len());
     for path in repo_paths {
         let p = path.clone();
