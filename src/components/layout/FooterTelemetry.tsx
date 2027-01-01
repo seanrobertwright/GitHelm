@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Activity, ArrowUpCircle, BookmarkCheck, Cpu, Database, GitBranch, RefreshCw, Sparkles } from 'lucide-react';
+import pkg from '../../../package.json';
 import type { EngineTelemetry, LocalRepoStatus, UpdateCheckResult } from '../../types';
 import { api, openExternalUrl } from '../../lib/api';
 
@@ -149,7 +150,7 @@ export function FooterTelemetry({
           <span className="max-w-36 truncate">{telemetry.active_ai_provider}</span>
         </button>
 
-        {updateInfo?.update_available && (
+        {updateInfo?.update_available ? (
           <button
             type="button"
             disabled={installingUpdate}
@@ -163,6 +164,15 @@ export function FooterTelemetry({
           >
             <ArrowUpCircle className={`h-3 w-3 ${installingUpdate ? 'animate-pulse' : ''}`} />
             <span>{installingUpdate ? 'Updating…' : `v${updateInfo.latest_version}`}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenAiSettings}
+            className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--gh-muted)] hover:border-[var(--gh-accent-border)] hover:text-[var(--gh-text)]"
+            title="Installed GitHelm version — click to check for updates"
+          >
+            v{updateInfo?.current_version || pkg.version}
           </button>
         )}
       </div>

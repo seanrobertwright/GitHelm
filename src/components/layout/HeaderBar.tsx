@@ -12,10 +12,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import pkg from '../../../package.json';
 import type { AccountPublic, WorkspaceTab } from '../../types';
 import { openExternalUrl } from '../../lib/api';
 
 interface HeaderBarProps {
+  appVersion?: string;
   breadcrumbs: string[];
   activeRepoFullName: string | null;
   isActiveRepoBookmarked: boolean;
@@ -26,6 +28,7 @@ interface HeaderBarProps {
   theme: 'dark' | 'light' | 'system';
   refreshing: boolean;
   bloodMs: number;
+  onOpenSettings?: () => void;
   onOpenCommandPalette: () => void;
   onOpenNewModal: () => void;
   onToggleGitItBookmark: () => void;
@@ -40,6 +43,7 @@ interface HeaderBarProps {
 }
 
 export function HeaderBar({
+  appVersion,
   breadcrumbs,
   activeRepoFullName,
   isActiveRepoBookmarked,
@@ -50,6 +54,7 @@ export function HeaderBar({
   theme,
   refreshing,
   bloodMs,
+  onOpenSettings,
   onOpenCommandPalette,
   onOpenNewModal,
   onToggleGitItBookmark,
@@ -71,6 +76,14 @@ export function HeaderBar({
         {/* Left: Breadcrumbs */}
         <div className="flex min-w-0 items-center gap-1.5 text-xs">
           <span className="font-bold tracking-tight text-[var(--gh-accent)]">GITHELM</span>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={`GitHelm v${appVersion || pkg.version} — click for release notes & updates`}
+            className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--gh-muted)] transition hover:border-[var(--gh-accent-border)] hover:text-[var(--gh-text)]"
+          >
+            v{appVersion || pkg.version}
+          </button>
           {breadcrumbs.map((crumb, idx) => (
             <span key={`${crumb}-${idx}`} className="flex min-w-0 items-center gap-1.5">
               <span className="text-[var(--gh-subtle)]">/</span>
