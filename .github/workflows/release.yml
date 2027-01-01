@@ -36,14 +36,18 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
           export PATH="$HOME/.blood/bin:$PATH"
-          mkdir -p src-tauri/binaries
+          mkdir -p src-tauri/binaries public extension/lib
           cd engine
+          blood pkg update
           if [ "${{ matrix.platform }}" = "macos-latest" ]; then
             blood build githelm_engine --emit cdylib -o ../src-tauri/binaries/githelm-engine.dylib
           else
             blood build githelm_engine --emit cdylib -o ../src-tauri/binaries/githelm-engine.so
           fi
           blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine
+          cd ../engine-wasm
+          blood build githelm_wasm --target wasm32-unknown-unknown --emit cdylib -o ../public/githelm_core.wasm
+          cp ../public/githelm_core.wasm ../extension/lib/githelm_core.wasm
 
       - name: Install Blood & compile native engine (Windows)
         if: matrix.platform == 'windows-latest'
@@ -52,10 +56,15 @@ jobs:
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install-blood.ps1"
           pwsh -File "$env:RUNNER_TEMP\install-blood.ps1" -Version latest
           $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
-          New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src-tauri\binaries", "public", "extension\lib" | Out-Null
           Push-Location engine
+          blood pkg update
           blood build githelm_engine --emit cdylib -o "..\src-tauri\binaries\githelm-engine.dll"
           blood build githelm_engine.main -o "..\src-tauri\binaries\githelm-engine.exe"
+          Pop-Location
+          Push-Location engine-wasm
+          blood build githelm_wasm --target wasm32-unknown-unknown --emit cdylib -o "..\public\githelm_core.wasm"
+          Copy-Item -Force "..\public\githelm_core.wasm" "..\extension\lib\githelm_core.wasm"
           Pop-Location
 
       - uses: pnpm/action-setup@v4

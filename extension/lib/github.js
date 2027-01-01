@@ -1,4 +1,5 @@
 // GitHub Contents API access for GitHelm Clipper (100% compatible with Git-It v1 hits.json).
+import { callClipperWasm } from './wasm.js';
 
 const API = 'https://api.github.com';
 const TIMEOUT_MS = 15_000;
@@ -171,25 +172,35 @@ export async function upsertHit(cfg, hit) {
   const url = `${repoPath(cfg.owner, cfg.repo)}/contents/${HITS_PATH}`;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const { doc, sha } = await readHits(cfg);
-    const idx = doc.hits.findIndex((h) => sameRepo(h, lower));
     let status = 'added';
-    let nextHits;
-    if (idx >= 0) {
-      status = 'updated';
-      const prev = doc.hits[idx];
-      const merged = {
-        ...prev,
-        description: hit.description || prev.description || '',
-      };
-      if (Array.isArray(hit.tags) && hit.tags.length > 0) merged.tags = hit.tags;
-      if (hit.collection) merged.collection = hit.collection;
-      if (hit.note) merged.note = hit.note;
-      nextHits = [...doc.hits];
-      nextHits[idx] = merged;
+    let next;
+    const wasmUpsert = await callClipperWasm(
+      'gitit-upsert',
+      JSON.stringify({ doc, incoming: hit, now_iso: hit.addedAt || nowIsoUtc() }),
+    );
+    if (wasmUpsert?.ok && wasmUpsert.doc) {
+      status = wasmUpsert.status || 'added';
+      next = wasmUpsert.doc;
     } else {
-      nextHits = [hit, ...doc.hits];
+      const idx = doc.hits.findIndex((h) => sameRepo(h, lower));
+      let nextHits;
+      if (idx >= 0) {
+        status = 'updated';
+        const prev = doc.hits[idx];
+        const merged = {
+          ...prev,
+          description: hit.description || prev.description || '',
+        };
+        if (Array.isArray(hit.tags) && hit.tags.length > 0) merged.tags = hit.tags;
+        if (hit.collection) merged.collection = hit.collection;
+        if (hit.note) merged.note = hit.note;
+        nextHits = [...doc.hits];
+        nextHits[idx] = merged;
+      } else {
+        nextHits = [hit, ...doc.hits];
+      }
+      next = { ...doc, version: doc.version ?? 1, hits: nextHits };
     }
-    const next = { ...doc, version: doc.version ?? 1, hits: nextHits };
     const body = {
       message: `GitHelm / Git It: ${hit.fullName}`,
       content: encodeUtf8Base64(`${JSON.stringify(next, null, 2)}\n`),

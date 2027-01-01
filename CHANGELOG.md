@@ -2,6 +2,21 @@
 
 All notable changes to **GitHelm** are documented in this file.
 
+## [0.5.0] — 2027-01-01
+
+### Added — Total Blood Migration (Phases 1–6)
+- **In-Process Blood C-ABI Core (`githelm-engine.dll` / `.dylib` / `.so`):** Eliminated IPC pipe and one-shot process spawn overhead by linking the Blood engine directly in-process via `@export("githelm_engine_call")` and `libloading` with per-thread guards and trap isolation.
+- **Native Blood Git Engine & Workspace Hydrator:** Migrated all Git porcelain/log/stash/tag/worktree/remote/rebase parsers, native cross-platform `GIT_SEQUENCE_EDITOR`/`GIT_EDITOR`, concurrent `std.sys.run_batch` workspace hydration & batch fetch, and `.gitignore`-aware `#symbol` indexing into Blood.
+- **Native Blood Renderers:** Replaced desktop runtime `highlight.js`, `react-markdown`/`rehype`, side-by-side diff pairing, and ANSI SGR tokenization with first-class Blood lexers (including real `.blood` syntax highlighting) and XSS-safe GFM Markdown compilation.
+- **SQLite Persistence (`pkg/bsqlite` + `pkg/cache`) & Resident Command Palette (`pkg/fuzzy`):** Replaced whole-file `offline-cache-v1.json` rewrites with indexed SQLite + bounded in-memory LRU cache (`std.hot`), migrated settings and widget layouts into SQLite `app_meta`, and kept Command Palette candidates resident in Blood for zero-serialization keystroke search.
+- **Blood Credential Vault, Windows DPAPI & Audited Sealed-Box FFI:** Migrated `accounts.json`, `gh` CLI probing, `%APPDATA%\GitIt` import, Windows `CryptProtectData`/`CryptUnprotectData` (`engine/c/dpapi_win.c`), and `crypto_box_seal` (`engine/c/sealed_box.c` TweetNaCl + RFC 7693 BLAKE2b-192 + OS CSPRNG) into Blood — removing `windows-sys` and runtime `crypto_box` from `src-tauri/Cargo.toml`.
+- **Blood Native HTTPS Client, Zero-Key AI Orchestrator & `blood_dispatch` JSON-RPC 2.0 Shim:** Built cross-platform OS HTTPS FFI (`winhttp.lib` on Windows, dynamically loaded `libcurl` on Linux/macOS), `pkg/schedule` optimistic-concurrency retries for `hits.json`, `pkg/zip` artifact inspection, OAuth Device Flow, release update checks, zero-key AI CLI/Ollama/GitHub Models orchestration, and the unified `blood_dispatch` RPC bridge (`pkg/jsonrpc`).
+- **Pure-Blood WebAssembly Core (`githelm_core.wasm`), Native MCP Server & Zero-C TUI:**
+  - Shipped `engine-wasm/` (~175 KB `wasm32-unknown-unknown` cdylib) shared across Browser Preview and Chrome MV3 Clipper (`extension/lib/wasm.js`).
+  - Shipped `githelm-engine mcp` (`pkg/mcp` stdio server) exposing workspace status, `#symbol` search, local grep, CI failure excerpts, and `Git-It` bookmarks to `claude`, `codex`, and `agy`.
+  - Shipped `githelm-engine tui` zero-C ANSI crimson-dark terminal cockpit for SSH sessions and terminal panes.
+  - Moved background notification polling & human-priority deduplication out of React `setInterval` into Blood (`engine/src/notif_poller.blood`).
+
 ## [0.4.0] — 2026-12-31
 
 ### Added

@@ -10,7 +10,6 @@ use crate::models::{
     WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem, WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use crypto_box::{aead::OsRng, PublicKey};
 use reqwest::{Client, Method, Response};
 use serde_json::Value;
 use std::sync::Mutex;
@@ -3398,22 +3397,8 @@ fn urlencoding_simple(input: &str) -> String {
 }
 
 pub fn seal_github_secret(public_key_b64: &str, secret_value: &str) -> Result<String, String> {
-    if let Some(res) =
-        crate::blood_engine::seal_github_secret_with_blood(public_key_b64, secret_value)
-    {
-        return res;
-    }
-    let raw_key = STANDARD
-        .decode(public_key_b64.trim())
-        .map_err(|e| format!("Invalid base64 public key: {e}"))?;
-    let key_bytes: [u8; 32] = raw_key
-        .try_into()
-        .map_err(|_| "GitHub Actions public key must be 32 bytes.".to_string())?;
-    let pk = PublicKey::from(key_bytes);
-    let sealed = pk
-        .seal(&mut OsRng, secret_value.as_bytes())
-        .map_err(|e| format!("Sealed-box encryption failed: {e}"))?;
-    Ok(STANDARD.encode(sealed))
+    crate::blood_engine::seal_github_secret_with_blood(public_key_b64, secret_value)
+        .unwrap_or_else(|| Err("Blood engine cdylib is required to seal GitHub Actions secrets.".to_string()))
 }
 
 fn summarize_security_status(err: &str) -> String {
