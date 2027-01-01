@@ -22,9 +22,9 @@
 | **Wave 7** | `SHIPPED` (`v0.3.0`) | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
 | **Wave 8** | `SHIPPED` (`v0.3.0`) | #14, #15, #16 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
 | **Wave 9.1** | `SHIPPED` (`v0.3.0`) | `c683dd5` (#19) | Git Worktree Manager (1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls |
-| **Wave 9.2** | `ON MAIN (UNRELEASED)` | `63aa4fb` (#22) | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
-| **Wave 10** | `ON MAIN (UNRELEASED)` | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
-| **Wave 11** | `ON MAIN (UNRELEASED)` | — | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
+| **Wave 9.2** | `SHIPPED` (`v0.4.0`) | `63aa4fb` (#22) | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
+| **Wave 10** | `SHIPPED` (`v0.4.0`) | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
+| **Wave 11** | `SHIPPED` (`v0.4.0`) | `33d7e8d` (#26) | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
 
 ---
 

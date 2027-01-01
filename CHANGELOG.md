@@ -2,6 +2,25 @@
 
 All notable changes to **GitHelm** are documented in this file.
 
+## [0.4.0] — 2026-12-31
+
+### Added
+- **Wave 9.2 — Hunk-Level Staging & Interactive Rebase Studio:**
+  - Stage, unstage, or discard individual unified-diff hunks (`git apply --cached`) with dedicated **Unstaged Hunks / Staged Hunks / Raw Diff** views inside Local Workshop.
+  - Visual **Interactive Rebase Studio** for unpushed commits supporting `pick`, `reword`, `squash`, `fixup`, and `drop`, up/down reordering, inline commit message editing, live plan validation, and safe **Continue / Skip / Abort** conflict recovery.
+- **Wave 10 — Security Triage, Actions Secrets/Variables & Multi-Repo Batch Ops:**
+  - **Security & Dependabot Command View:** Unified triage across Dependabot, Secret Scanning, and Code Scanning alerts with scanner/state filters and 1-click **Dismiss** (with source-specific reasons) / **Reopen**.
+  - **Actions Secrets & Variables Manager:** View, add, rotate, and delete Repository and Environment Actions secrets & variables directly in GitHelm, with local pure-Rust NaCl sealed-box encryption (`crypto_box`, Curve25519 + XSalsa20-Poly1305) against GitHub's public key.
+  - **Multi-Repo Batch Ops:** Workspace status audit cards (Total / Clean / Dirty / Unpushed / Behind / Conflicted), concurrent multi-repo `git fetch --all --prune`, and batch GitHub repository topics updates.
+- **Wave 11 — Blood Native Core Expansion (`blood 0.0.29`):**
+  - **Persistent Blood NDJSON Worker (`githelm-engine serve`):** Long-lived stdin/stdout Blood worker with automatic crash restart and Rust fallback, eliminating per-call Windows process spawn latency.
+  - **Blood Git, Diff, CI Log & Triage Modules:** Added native Blood modules `engine/src/git_parse.blood`, `engine/src/ci_log.blood`, and `engine/src/triage.blood`.
+  - **Cross-Repo `#symbol` Outline Indexer:** Added `engine/src/symbols.blood` + `Ctrl+K` `#Sym` mode to jump across functions, structs, interfaces, classes, and types across local workspaces.
+- **Prominent App Version Badge:** Added clickable `vX.Y.Z` version pills in the top Header bar and Footer status bar.
+
+### Fixed
+- **Settings Release Notes Rendering:** Replaced raw collapsed Markdown wall-of-text in the Settings update panel with a clean **Up to Date / Update Available** pill badge and a collapsible, scrollable `MarkdownView` release notes drawer.
+
 ## [0.3.0] — 2026-12-31
 
 ### Added
