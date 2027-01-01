@@ -20,6 +20,7 @@
 | **Wave 6** | `SHIPPED` | `b9059b0` (#9) | Local Git Power Tools: granular file staging, staged-only commits & Amend, Stash Manager, Local Commit History + Cherry-Pick, in-app Merge Conflict Resolver |
 | **Signed Auto-Updater** | `SHIPPED` (`v0.2.0`) | `8a0a603` (#10), `ec26576` (#11) | `tauri-plugin-updater` with live download progress, signed `.sig` + `latest.json` release artifacts |
 | **Wave 7** | `ON MAIN (UNRELEASED)` | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
+| **Wave 8** | `ON MAIN (UNRELEASED)` | #14, #15, Slice 8.3 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
 
 ---
 
@@ -34,7 +35,7 @@ Before or alongside Wave 8, close out the pending launch items from [`docs/LAUNC
 
 ---
 
-## 3. Wave 8 Plan (`NEXT`) — CI/CD Command Deck & Release Studio
+## 3. Wave 8 (`ON MAIN (UNRELEASED)`) — CI/CD Command Deck & Release Studio
 
 ### Why Wave 8 Matters
 Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-run button — and Releases are read-only (`list_releases`). Whenever CI turns red, a manual workflow needs triggering, or a release needs to be drafted and published, you are forced back into a browser tab. **Wave 8 eliminates the CI/CD and Release browser-tab leak.**
@@ -91,7 +92,7 @@ Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-r
 
 ## 4. Future Backlog (Waves 9–10)
 
-### Wave 9 (`PLANNED`) — Local Git Powerhouse II: Worktrees, Hunk Staging & Rebase Studio
+### Wave 9 (`NEXT`) — Local Git Powerhouse II: Worktrees, Hunk Staging & Rebase Studio
 - **Git Worktree Manager (`LocalWorkshopView` + `local_git.rs`):** Create, list, open-in-IDE/terminal, and prune git worktrees — built specifically for parallel AI coding agent sessions (Claude/Codex/Antigravity) working on separate branches simultaneously.
 - **Hunk & Line-Level Staging:** Stage/unstage/discard individual diff hunks (`git apply --cached`) instead of whole files.
 - **Interactive Rebase & Squash Studio:** Visual squash, reword, reorder, and drop for unpushed local commits with safe abort/continue recovery.

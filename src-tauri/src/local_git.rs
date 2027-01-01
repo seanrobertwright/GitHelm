@@ -1,5 +1,7 @@
 use crate::blood_engine::scan_roots_with_blood;
-use crate::models::{LocalCommitItem, LocalFileChange, LocalRepoStatus, LocalStashEntry};
+use crate::models::{
+    LocalCommitItem, LocalFileChange, LocalRepoStatus, LocalStashEntry, LocalTagItem,
+};
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -380,6 +382,76 @@ pub async fn list_branches(repo_path: &str) -> Result<Vec<String>, String> {
 
 pub async fn switch_branch(repo_path: &str, branch_name: &str) -> Result<String, String> {
     run_git(repo_path, &["checkout", branch_name.trim()]).await
+}
+
+pub fn parse_local_tag_list(raw: &str) -> Vec<LocalTagItem> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split('\x1f').collect();
+            let name = parts.first()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(LocalTagItem {
+                name: name.to_string(),
+                short_sha: parts.get(1).copied().unwrap_or("").trim().to_string(),
+                message: parts.get(2).copied().unwrap_or("").trim().to_string(),
+                date: parts.get(3).copied().unwrap_or("").trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+pub async fn list_local_tags(repo_path: &str) -> Result<Vec<LocalTagItem>, String> {
+    let out = run_git(
+        repo_path,
+        &[
+            "tag",
+            "-l",
+            "--sort=-creatordate",
+            "--format=%(refname:short)%x1f%(objectname:short)%x1f%(subject)%x1f%(creatordate:short)",
+        ],
+    )
+    .await?;
+    Ok(parse_local_tag_list(&out))
+}
+
+pub async fn create_local_tag(
+    repo_path: &str,
+    tag_name: &str,
+    message: Option<&str>,
+) -> Result<String, String> {
+    let cleaned = tag_name.trim();
+    if cleaned.is_empty() || cleaned.contains(char::is_whitespace) {
+        return Err("Tag name cannot be empty or contain spaces.".to_string());
+    }
+    if let Some(msg) = message.map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        run_git(repo_path, &["tag", "-a", cleaned, "-m", msg]).await?;
+    } else {
+        run_git(repo_path, &["tag", cleaned]).await?;
+    }
+    Ok(format!("Created local tag {cleaned}"))
+}
+
+pub async fn push_local_tag(repo_path: &str, tag_name: &str) -> Result<String, String> {
+    let cleaned = tag_name.trim();
+    if cleaned.is_empty() {
+        return Err("Tag name cannot be empty.".to_string());
+    }
+    run_git(repo_path, &["push", "origin", cleaned]).await?;
+    Ok(format!("Pushed tag {cleaned} to origin"))
+}
+
+pub async fn delete_local_tag(repo_path: &str, tag_name: &str) -> Result<String, String> {
+    let cleaned = tag_name.trim();
+    if cleaned.is_empty() {
+        return Err("Tag name cannot be empty.".to_string());
+    }
+    run_git(repo_path, &["tag", "-d", cleaned]).await
 }
 
 pub async fn discard_file_changes(repo_path: &str, file_path: &str) -> Result<String, String> {

@@ -1,6 +1,7 @@
 use crate::models::{
-    CloudFileContent, CodeSearchHit, CommitDetail, CommitSummary, FileEntry, GistItem, ReleaseItem,
-    RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserProfileBundle, WikiPage,
+    CloudFileContent, CodeSearchHit, CommitDetail, CommitSummary, FileEntry,
+    GeneratedReleaseNotes, GistItem, ReleaseAsset, ReleaseItem, RepoInsightsBundle, RepoRefItem,
+    RepoSocialState, RepoSummary, UserProfileBundle, WikiPage,
 };
 use crate::AppState;
 use tauri::State;
@@ -341,6 +342,126 @@ pub async fn get_repo_releases(
     state
         .github
         .list_releases(&owner, &repo, tok.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn generate_repo_release_notes(
+    owner: String,
+    repo: String,
+    tag_name: String,
+    target_commitish: Option<String>,
+    previous_tag_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<GeneratedReleaseNotes, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to generate release notes.".to_string())?;
+    state
+        .github
+        .generate_release_notes(
+            &owner,
+            &repo,
+            &tag_name,
+            target_commitish.as_deref(),
+            previous_tag_name.as_deref(),
+            &tok,
+        )
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn create_repo_release(
+    owner: String,
+    repo: String,
+    tag_name: String,
+    name: String,
+    body: String,
+    target_commitish: Option<String>,
+    draft: bool,
+    prerelease: bool,
+    state: State<'_, AppState>,
+) -> Result<ReleaseItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to create a release.".to_string())?;
+    state
+        .github
+        .create_release(
+            &owner,
+            &repo,
+            &tag_name,
+            &name,
+            &body,
+            target_commitish.as_deref(),
+            draft,
+            prerelease,
+            &tok,
+        )
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn update_repo_release(
+    owner: String,
+    repo: String,
+    release_id: u64,
+    tag_name: Option<String>,
+    name: Option<String>,
+    body: Option<String>,
+    draft: Option<bool>,
+    prerelease: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<ReleaseItem, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to update a release.".to_string())?;
+    state
+        .github
+        .update_release(
+            &owner,
+            &repo,
+            release_id,
+            tag_name.as_deref(),
+            name.as_deref(),
+            body.as_deref(),
+            draft,
+            prerelease,
+            &tok,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_repo_release(
+    owner: String,
+    repo: String,
+    release_id: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to delete a release.".to_string())?;
+    state
+        .github
+        .delete_release(&owner, &repo, release_id, &tok)
+        .await
+}
+
+#[tauri::command]
+pub async fn upload_repo_release_asset(
+    upload_url: String,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<ReleaseAsset, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to upload release assets.".to_string())?;
+    state
+        .github
+        .upload_release_asset(&upload_url, &file_path, &tok)
         .await
 }
 

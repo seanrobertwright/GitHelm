@@ -6,6 +6,7 @@ import { inferLanguageFromFilename } from './components/common/CodeView';
 import { highlightCodeHtml } from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
+import { isValidReleaseTag } from './components/views/ReleaseStudioView';
 import {
   findFirstErrorLineIndex,
   formatBytes,
@@ -248,6 +249,27 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
     );
     await expect(api.dispatchWorkflow('owner', 'repo', 1, 'main', {})).rejects.toThrow(
       'Tauri runtime required for dispatch_actions_workflow',
+    );
+  });
+
+  it('validates release tag names and guards Tauri-only Release Studio & local tag commands', async () => {
+    expect(isValidReleaseTag('v0.3.0')).toBe(true);
+    expect(isValidReleaseTag('v0.3.0-rc.1')).toBe(true);
+    expect(isValidReleaseTag('')).toBe(false);
+    expect(isValidReleaseTag('   ')).toBe(false);
+    expect(isValidReleaseTag('v0.3.0 beta')).toBe(false);
+
+    await expect(
+      api.createRelease('owner', 'repo', {
+        tagName: 'v0.3.0',
+        name: 'v0.3.0',
+        body: '',
+        draft: true,
+        prerelease: false,
+      }),
+    ).rejects.toThrow('Tauri runtime required for create_repo_release');
+    await expect(api.localPushTag('/repo', 'v0.3.0')).rejects.toThrow(
+      'Tauri runtime required for local_push_tag',
     );
   });
 });

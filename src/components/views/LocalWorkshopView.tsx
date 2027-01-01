@@ -19,8 +19,10 @@ import {
   Save,
   Search,
   Sparkles,
+  Tag,
   Terminal,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
@@ -29,6 +31,7 @@ import type {
   LocalFileChange,
   LocalRepoStatus,
   LocalStashEntry,
+  LocalTagItem,
 } from '../../types';
 import { CreatePrModal } from '../modals/CreatePrModal';
 
@@ -63,7 +66,7 @@ export function countConflictMarkers(text: string): number {
   return count;
 }
 
-type WorkshopTab = 'changes' | 'history' | 'stashes' | 'search';
+type WorkshopTab = 'changes' | 'history' | 'stashes' | 'tags' | 'search';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -93,6 +96,9 @@ export function LocalWorkshopView({
   const [stashes, setStashes] = useState<LocalStashEntry[]>([]);
   const [stashMessage, setStashMessage] = useState('');
   const [stashIncludeUntracked, setStashIncludeUntracked] = useState(true);
+  const [tags, setTags] = useState<LocalTagItem[]>([]);
+  const [newTagName, setNewTagName] = useState('');
+  const [newTagMessage, setNewTagMessage] = useState('');
   const [commits, setCommits] = useState<LocalCommitItem[]>([]);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [commitDiffText, setCommitDiffText] = useState<string>('');
@@ -110,14 +116,16 @@ export function LocalWorkshopView({
   const [createPrOpen, setCreatePrOpen] = useState(false);
 
   const loadRepoExtras = async (repoPath: string) => {
-    const [br, st, cm] = await Promise.all([
+    const [br, st, cm, tg] = await Promise.all([
       api.localListBranches(repoPath).catch(() => [] as string[]),
       api.localListStashes(repoPath).catch(() => [] as LocalStashEntry[]),
       api.localListCommits(repoPath, 40).catch(() => [] as LocalCommitItem[]),
+      api.localListTags(repoPath).catch(() => [] as LocalTagItem[]),
     ]);
     setBranches(br);
     setStashes(st);
     setCommits(cm);
+    setTags(tg);
     setSelectedCommitSha((prev) =>
       prev && cm.some((c) => c.sha === prev) ? prev : (cm[0]?.sha ?? null),
     );
@@ -613,6 +621,19 @@ export function LocalWorkshopView({
             >
               <Archive className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
               <span>Stashes ({stashes.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('tags')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'tags'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Tag className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Tags ({tags.length})</span>
             </button>
 
             <button
@@ -1113,7 +1134,135 @@ export function LocalWorkshopView({
               </div>
             </div>
           )}
-          {/* Tab 4: Blood Native Local Code Search */}
+          {/* Tab 4: Local Release Tags */}
+          {workshopTab === 'tags' && (
+            <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3.5">
+                <Tag className="h-4 w-4 shrink-0 text-[var(--gh-accent)]" />
+                <input
+                  type="text"
+                  value={newTagName}
+                  onChange={(e) => setNewTagName(e.target.value)}
+                  placeholder="Tag name (e.g. v0.3.0)"
+                  className="w-44 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newTagMessage}
+                  onChange={(e) => setNewTagMessage(e.target.value)}
+                  placeholder="Optional annotation message (creates annotated tag)"
+                  className="min-w-52 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !newTagName.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      const msg = await api.localCreateTag(
+                        activeRepo.path,
+                        newTagName.trim(),
+                        newTagMessage.trim() || undefined,
+                      );
+                      setNotice(msg);
+                      setNewTagName('');
+                      setNewTagMessage('');
+                      await loadRepoExtras(activeRepo.path);
+                    } catch (e) {
+                      setError(String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Create Tag</span>
+                </button>
+              </div>
+
+              {tags.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--gh-border)] py-12 text-center text-[var(--gh-subtle)]">
+                  No local git tags in {activeRepo.name} yet.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {tags.map((tg) => (
+                    <div
+                      key={tg.name}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-[var(--gh-accent)]">{tg.name}</span>
+                          {tg.short_sha && (
+                            <span className="rounded bg-[var(--gh-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gh-subtle)]">
+                              {tg.short_sha}
+                            </span>
+                          )}
+                          {tg.date && (
+                            <span className="text-[10px] text-[var(--gh-subtle)]">{tg.date}</span>
+                          )}
+                        </div>
+                        {tg.message && (
+                          <div className="mt-0.5 truncate text-[11px] text-[var(--gh-muted)]">
+                            {tg.message}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError(null);
+                            try {
+                              const msg = await api.localPushTag(activeRepo.path, tg.name);
+                              setNotice(msg);
+                            } catch (e) {
+                              setError(String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--gh-accent)] hover:brightness-110 disabled:opacity-50"
+                        >
+                          <Upload className="h-3 w-3" />
+                          <span>Push to GitHub</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError(null);
+                            try {
+                              const msg = await api.localDeleteTag(activeRepo.path, tg.name);
+                              setNotice(msg);
+                              await loadRepoExtras(activeRepo.path);
+                            } catch (e) {
+                              setError(String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] p-1 text-[var(--gh-subtle)] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                          title="Delete local tag"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 5: Blood Native Local Code Search */}
           {workshopTab === 'search' && (
             <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)] p-5">
               <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">

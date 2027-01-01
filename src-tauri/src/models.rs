@@ -346,7 +346,23 @@ pub struct ReleaseItem {
     pub prerelease: bool,
     pub published_at: String,
     pub html_url: String,
+    #[serde(default)]
+    pub upload_url: String,
     pub assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedReleaseNotes {
+    pub name: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTagItem {
+    pub name: String,
+    pub short_sha: String,
+    pub message: String,
+    pub date: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

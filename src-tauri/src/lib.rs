@@ -381,6 +381,11 @@ pub fn run() {
             commands::issues_prs::get_inbox_notifications,
             commands::issues_prs::archive_notification,
             commands::repos::get_repo_releases,
+            commands::repos::generate_repo_release_notes,
+            commands::repos::create_repo_release,
+            commands::repos::update_repo_release,
+            commands::repos::delete_repo_release,
+            commands::repos::upload_repo_release_asset,
             commands::repos::get_my_gists,
             commands::repos::create_new_gist,
             commands::git_it::get_git_it_hits,
@@ -411,6 +416,10 @@ pub fn run() {
             commands::local_git::local_get_commit_diff,
             commands::local_git::local_cherry_pick,
             commands::local_git::local_resolve_conflict,
+            commands::local_git::local_list_tags,
+            commands::local_git::local_create_tag,
+            commands::local_git::local_push_tag,
+            commands::local_git::local_delete_tag,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
@@ -683,5 +692,22 @@ jobs:
             "githelm_win-x64__setup_.msi"
         );
         assert_eq!(github::sanitize_artifact_filename("..."), "artifact");
+    }
+
+    #[test]
+    fn builds_release_asset_upload_urls_and_parses_local_tags() {
+        let tpl = "https://uploads.github.com/repos/seanrobertwright/GitHelm/releases/42/assets{?name,label}";
+        assert_eq!(
+            github::build_asset_upload_url(tpl, "GitHelm 0.3.0.msi"),
+            "https://uploads.github.com/repos/seanrobertwright/GitHelm/releases/42/assets?name=GitHelm+0.3.0.msi"
+        );
+
+        let raw_tags = "v0.3.0\x1facc280d\x1fWave 8 release\x1f2026-12-31\nv0.2.0\x1fec26576\x1fAuto-updater\x1f2026-12-30\n";
+        let tags = local_git::parse_local_tag_list(raw_tags);
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].name, "v0.3.0");
+        assert_eq!(tags[0].short_sha, "acc280d");
+        assert_eq!(tags[0].message, "Wave 8 release");
+        assert_eq!(tags[1].date, "2026-12-30");
     }
 }

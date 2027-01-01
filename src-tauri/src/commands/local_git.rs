@@ -1,4 +1,4 @@
-use crate::models::{LocalCommitItem, LocalRepoStatus, LocalStashEntry};
+use crate::models::{LocalCommitItem, LocalRepoStatus, LocalStashEntry, LocalTagItem};
 use crate::{local_git, AppState};
 use tauri::State;
 
@@ -164,4 +164,28 @@ pub async fn local_resolve_conflict(
     strategy: String,
 ) -> Result<String, String> {
     local_git::resolve_conflict(&repo_path, &file_path, &strategy).await
+}
+
+#[tauri::command]
+pub async fn local_list_tags(repo_path: String) -> Result<Vec<LocalTagItem>, String> {
+    local_git::list_local_tags(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_create_tag(
+    repo_path: String,
+    tag_name: String,
+    message: Option<String>,
+) -> Result<String, String> {
+    local_git::create_local_tag(&repo_path, &tag_name, message.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn local_push_tag(repo_path: String, tag_name: String) -> Result<String, String> {
+    local_git::push_local_tag(&repo_path, &tag_name).await
+}
+
+#[tauri::command]
+pub async fn local_delete_tag(repo_path: String, tag_name: String) -> Result<String, String> {
+    local_git::delete_local_tag(&repo_path, &tag_name).await
 }

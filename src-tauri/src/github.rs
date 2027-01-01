@@ -1,7 +1,8 @@
 use crate::models::{
     CheckRunItem, CloudFileContent, CodeSearchHit, CommentItem, CommitDetail, CommitSummary,
     ContributorItem, DiscussionCategory, DiscussionComment, DiscussionItem, DiscussionsBundle,
-    FileEntry, GistItem, IssueItem, LabelInfo, LanguageShare, MilestoneInfo, NotificationItem,
+    FileEntry, GeneratedReleaseNotes, GistItem, IssueItem, LabelInfo, LanguageShare,
+    MilestoneInfo, NotificationItem,
     PrDetail, PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem,
     RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserEventItem, UserProfile,
     UserProfileBundle, WikiPage, WorkflowArtifactItem, WorkflowDefinitionItem,
@@ -1222,42 +1223,177 @@ impl GitHubApi {
             .await?;
         Ok(val
             .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .map(|v| ReleaseItem {
-                        id: v["id"].as_u64().unwrap_or(0),
-                        tag_name: str_field(v, "tag_name"),
-                        name: {
-                            let n = str_field(v, "name");
-                            if n.is_empty() {
-                                str_field(v, "tag_name")
-                            } else {
-                                n
-                            }
-                        },
-                        body: str_field(v, "body"),
-                        draft: v["draft"].as_bool().unwrap_or(false),
-                        prerelease: v["prerelease"].as_bool().unwrap_or(false),
-                        published_at: str_field(v, "published_at"),
-                        html_url: str_field(v, "html_url"),
-                        assets: v["assets"]
-                            .as_array()
-                            .map(|assets| {
-                                assets
-                                    .iter()
-                                    .map(|a| ReleaseAsset {
-                                        name: str_field(a, "name"),
-                                        size: a["size"].as_u64().unwrap_or(0),
-                                        download_count: a["download_count"].as_u64().unwrap_or(0),
-                                        browser_download_url: str_field(a, "browser_download_url"),
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
+            .map(|arr| arr.iter().map(parse_release_item).collect())
             .unwrap_or_default())
+    }
+
+    pub async fn generate_release_notes(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag_name: &str,
+        target_commitish: Option<&str>,
+        previous_tag_name: Option<&str>,
+        token: &str,
+    ) -> Result<GeneratedReleaseNotes, String> {
+        let mut payload = serde_json::json!({ "tag_name": tag_name });
+        if let Some(target) = target_commitish.filter(|s| !s.trim().is_empty()) {
+            payload["target_commitish"] = serde_json::json!(target.trim());
+        }
+        if let Some(prev) = previous_tag_name.filter(|s| !s.trim().is_empty()) {
+            payload["previous_tag_name"] = serde_json::json!(prev.trim());
+        }
+        let val = self
+            .request_json(
+                Method::POST,
+                &format!("/repos/{owner}/{repo}/releases/generate-notes"),
+                Some(token),
+                Some(payload),
+            )
+            .await?;
+        Ok(GeneratedReleaseNotes {
+            name: str_field(&val, "name"),
+            body: str_field(&val, "body"),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag_name: &str,
+        name: &str,
+        body: &str,
+        target_commitish: Option<&str>,
+        draft: bool,
+        prerelease: bool,
+        token: &str,
+    ) -> Result<ReleaseItem, String> {
+        let mut payload = serde_json::json!({
+            "tag_name": tag_name.trim(),
+            "name": if name.trim().is_empty() { tag_name.trim() } else { name.trim() },
+            "body": body,
+            "draft": draft,
+            "prerelease": prerelease,
+        });
+        if let Some(target) = target_commitish.filter(|s| !s.trim().is_empty()) {
+            payload["target_commitish"] = serde_json::json!(target.trim());
+        }
+        let val = self
+            .request_json(
+                Method::POST,
+                &format!("/repos/{owner}/{repo}/releases"),
+                Some(token),
+                Some(payload),
+            )
+            .await?;
+        Ok(parse_release_item(&val))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        release_id: u64,
+        tag_name: Option<&str>,
+        name: Option<&str>,
+        body: Option<&str>,
+        draft: Option<bool>,
+        prerelease: Option<bool>,
+        token: &str,
+    ) -> Result<ReleaseItem, String> {
+        let mut map = serde_json::Map::new();
+        if let Some(t) = tag_name.filter(|s| !s.trim().is_empty()) {
+            map.insert("tag_name".to_string(), serde_json::json!(t.trim()));
+        }
+        if let Some(n) = name {
+            map.insert("name".to_string(), serde_json::json!(n.trim()));
+        }
+        if let Some(b) = body {
+            map.insert("body".to_string(), serde_json::json!(b));
+        }
+        if let Some(d) = draft {
+            map.insert("draft".to_string(), serde_json::json!(d));
+        }
+        if let Some(p) = prerelease {
+            map.insert("prerelease".to_string(), serde_json::json!(p));
+        }
+        let val = self
+            .request_json(
+                Method::PATCH,
+                &format!("/repos/{owner}/{repo}/releases/{release_id}"),
+                Some(token),
+                Some(Value::Object(map)),
+            )
+            .await?;
+        Ok(parse_release_item(&val))
+    }
+
+    pub async fn delete_release(
+        &self,
+        owner: &str,
+        repo: &str,
+        release_id: u64,
+        token: &str,
+    ) -> Result<(), String> {
+        self.request_json(
+            Method::DELETE,
+            &format!("/repos/{owner}/{repo}/releases/{release_id}"),
+            Some(token),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn upload_release_asset(
+        &self,
+        upload_url_template: &str,
+        file_path: &str,
+        token: &str,
+    ) -> Result<ReleaseAsset, String> {
+        let path = std::path::Path::new(file_path.trim());
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "Invalid asset file path.".to_string())?;
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|e| format!("Failed reading asset file {}: {e}", path.display()))?;
+        let upload_url = build_asset_upload_url(upload_url_template, file_name);
+        let content_type = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+            "zip" => "application/zip",
+            "gz" | "tgz" => "application/gzip",
+            "json" => "application/json",
+            "txt" | "md" | "sig" => "text/plain",
+            _ => "application/octet-stream",
+        };
+        let res = self
+            .client
+            .request(Method::POST, &upload_url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Content-Type", content_type)
+            .bearer_auth(token.trim())
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| format!("Network error uploading asset: {e}"))?;
+        self.record_headers(&res);
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("GitHub Asset Upload HTTP {}: {}", status.as_u16(), text));
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        Ok(ReleaseAsset {
+            name: str_field(&v, "name"),
+            size: v["size"].as_u64().unwrap_or(0),
+            download_count: v["download_count"].as_u64().unwrap_or(0),
+            browser_download_url: str_field(&v, "browser_download_url"),
+        })
     }
 
     pub async fn list_gists(&self, token: &str) -> Result<Vec<GistItem>, String> {
@@ -2524,6 +2660,45 @@ pub fn extract_failing_log_excerpt(raw_log: &str, max_lines: usize) -> (Option<u
 
     let excerpt = stripped[start..end].join("\n");
     (first_err_idx.map(|i| i + 1), excerpt)
+}
+
+pub fn parse_release_item(v: &Value) -> ReleaseItem {
+    let tag_name = str_field(v, "tag_name");
+    let raw_name = str_field(v, "name");
+    ReleaseItem {
+        id: v["id"].as_u64().unwrap_or(0),
+        tag_name: tag_name.clone(),
+        name: if raw_name.is_empty() { tag_name } else { raw_name },
+        body: str_field(v, "body"),
+        draft: v["draft"].as_bool().unwrap_or(false),
+        prerelease: v["prerelease"].as_bool().unwrap_or(false),
+        published_at: str_field(v, "published_at"),
+        html_url: str_field(v, "html_url"),
+        upload_url: str_field(v, "upload_url"),
+        assets: v["assets"]
+            .as_array()
+            .map(|assets| {
+                assets
+                    .iter()
+                    .map(|a| ReleaseAsset {
+                        name: str_field(a, "name"),
+                        size: a["size"].as_u64().unwrap_or(0),
+                        download_count: a["download_count"].as_u64().unwrap_or(0),
+                        browser_download_url: str_field(a, "browser_download_url"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+pub fn build_asset_upload_url(upload_url_template: &str, filename: &str) -> String {
+    let base = upload_url_template
+        .split('{')
+        .next()
+        .unwrap_or(upload_url_template)
+        .trim();
+    format!("{base}?name={}", urlencoding_simple(filename))
 }
 
 pub fn sanitize_artifact_filename(name: &str) -> String {
