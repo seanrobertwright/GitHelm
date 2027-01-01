@@ -413,7 +413,7 @@ pub async fn list_local_tags(repo_path: &str) -> Result<Vec<LocalTagItem>, Strin
             "tag",
             "-l",
             "--sort=-creatordate",
-            "--format=%(refname:short)%x1f%(objectname:short)%x1f%(subject)%x1f%(creatordate:short)",
+            "--format=%(refname:short)\x1f%(objectname:short)\x1f%(subject)\x1f%(creatordate:short)",
         ],
     )
     .await?;
