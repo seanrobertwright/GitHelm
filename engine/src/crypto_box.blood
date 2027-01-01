@@ -1,0 +1,78 @@
+namespace githelm_engine
+
+/// Audited libsodium-compatible `crypto_box_seal` FFI service (`c/sealed_box.c`).
+extern service SealedBox {
+    fn seal(
+        pk: [u8],
+        msg: [u8],
+        mut out_buf: [u8],
+        mut out_len: u64,
+    ) -> i32 = "githelm_crypto_box_seal"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SealSecretRequest {
+    pub public_key_b64: str
+    pub secret_value: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SealSecretResponse {
+    pub ok: bool
+    pub engine: str
+    pub encrypted_value: str = ""
+    pub error: str = ""
+}
+
+/// Encrypts a GitHub Actions secret using X25519 + XSalsa20-Poly1305 + BLAKE2b-192 sealed box.
+pub fn seal_github_secret_blood(
+    public_key_b64: str,
+    secret_value: std.Redacted<str>,
+) -> SealSecretResponse needs { SealedBox } {
+    let pk_raw_bytes = std.bytes.of_str(public_key_b64.trim())
+    let pk_res = try std.enc.base64_decode_vec(pk_raw_bytes.view_of(), std.enc.Base64.Standard)
+    let pk = match pk_res {
+        .Ok(v) => v
+        .Err(_) => {
+            return SealSecretResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                error: "Invalid base64 public key",
+            }
+        }
+    }
+    if pk.len() != 32 {
+        return SealSecretResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "GitHub Actions public key must be 32 bytes.",
+        }
+    }
+
+    let msg_bytes = std.bytes.of_str(secret_value.expose().to_owned())
+    let out_cap: u64 = 48 + msg_bytes.len()
+    let out_buf = Vec.filled<u8>(out_cap, 0)
+    let out_len: u64 = 0
+
+    let rc = SealedBox.seal(
+        pk.view_of(),
+        msg_bytes.view_of(),
+        mut out_buf.view_of_mut(),
+        mut out_len,
+    )
+    if rc != 0 || out_len != out_cap {
+        return SealSecretResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "Sealed-box encryption failed",
+        }
+    }
+
+    let sealed_b64 = std.enc.base64_str(out_buf.view_of(), std.enc.Base64.Standard)
+    SealSecretResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        encrypted_value: sealed_b64,
+        error: "",
+    }
+}

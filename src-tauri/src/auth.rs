@@ -1,3 +1,4 @@
+use crate::blood_engine;
 use crate::models::{Account, AccountPublic, AppSettings, DeviceFlowStart, LocalAuthDetection};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -29,11 +30,33 @@ fn config_dir() -> PathBuf {
     dir
 }
 
+fn default_db_path_str() -> String {
+    config_dir().join("githelm.db").to_string_lossy().to_string()
+}
+
 pub fn load_settings() -> AppSettings {
-    let path = config_dir().join("settings.json");
-    let mut settings: AppSettings = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+    let db_path = default_db_path_str();
+    let legacy_path = config_dir().join("settings.json");
+
+    let mut settings: AppSettings = blood_engine::store_meta_get_with_blood(&db_path, 0, "settings")
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        .or_else(|| {
+            let legacy = std::fs::read_to_string(&legacy_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
+            if let Some(ref s) = legacy {
+                if let Ok(json) = serde_json::to_string(s) {
+                    let _ = blood_engine::store_meta_put_with_blood(
+                        &db_path,
+                        0,
+                        "settings",
+                        &json,
+                        &chrono::Utc::now().to_rfc3339(),
+                    );
+                }
+            }
+            legacy
+        })
         .unwrap_or_default();
 
     // Auto-hydrate Git-It repo name from %APPDATA%\GitIt\settings.json if unset
@@ -49,13 +72,27 @@ pub fn load_settings() -> AppSettings {
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    let path = config_dir().join("settings.json");
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let db_path = default_db_path_str();
+    let _ = blood_engine::store_meta_put_with_blood(
+        &db_path,
+        0,
+        "settings",
+        &json,
+        &chrono::Utc::now().to_rfc3339(),
+    );
+    let path = config_dir().join("settings.json");
     write_private_file(&path, json.as_bytes())
 }
 
 pub fn load_accounts() -> (Option<String>, Vec<Account>) {
     let path = config_dir().join("accounts.json");
+    let path_str = path.to_string_lossy().to_string();
+    if let Some(res) = blood_engine::vault_load_accounts_with_blood(&path_str) {
+        return res;
+    }
+
+    // Fallback only when Blood cdylib is unavailable (e.g., CI placeholder tests)
     let persisted: PersistedAuth = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -63,7 +100,7 @@ pub fn load_accounts() -> (Option<String>, Vec<Account>) {
 
     let mut out = Vec::new();
     for rec in persisted.accounts {
-        if let Some(tok) = unprotect_token(&rec.protected_token_b64) {
+        if let Some(tok) = fallback_unprotect_token(&rec.protected_token_b64) {
             out.push(Account {
                 login: rec.login,
                 name: rec.name,
@@ -78,9 +115,22 @@ pub fn load_accounts() -> (Option<String>, Vec<Account>) {
 }
 
 pub fn save_accounts(active_login: &Option<String>, accounts: &[Account]) -> Result<(), String> {
+    let path = config_dir().join("accounts.json");
+    let path_str = path.to_string_lossy().to_string();
+    if let Some(res) = blood_engine::vault_save_accounts_with_blood(&path_str, active_login, accounts)
+    {
+        #[cfg(unix)]
+        if res.is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        return res;
+    }
+
+    // Fallback only when Blood cdylib is unavailable
     let mut records = Vec::with_capacity(accounts.len());
     for acc in accounts {
-        let protected = protect_token(&acc.token)?;
+        let protected = fallback_protect_token(&acc.token);
         records.push(StoredAccountRecord {
             login: acc.login.clone(),
             name: acc.name.clone(),
@@ -95,7 +145,7 @@ pub fn save_accounts(active_login: &Option<String>, accounts: &[Account]) -> Res
         accounts: records,
     };
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    write_private_file(&config_dir().join("accounts.json"), json.as_bytes())
+    write_private_file(&path, json.as_bytes())
 }
 
 pub fn to_public_accounts(active_login: &Option<String>, accounts: &[Account]) -> Vec<AccountPublic> {
@@ -140,6 +190,10 @@ pub async fn detect_local_auth() -> LocalAuthDetection {
 }
 
 pub async fn probe_gh_cli_token() -> Option<(String, Option<String>)> {
+    if let Some(blood_res) = blood_engine::vault_probe_gh_cli_with_blood().await {
+        return blood_res;
+    }
+
     let mut cmd = Command::new("gh");
     cmd.args(["auth", "token"])
         .stdout(Stdio::piped())
@@ -176,6 +230,11 @@ pub async fn probe_gh_cli_token() -> Option<(String, Option<String>)> {
 
 pub fn read_windows_git_it_config() -> Option<(String, String, Option<String>)> {
     let appdata = dirs::config_dir()?; // %APPDATA% on Windows
+    let appdata_str = appdata.to_string_lossy().to_string();
+    if let Some(res) = blood_engine::vault_read_git_it_local_with_blood(&appdata_str) {
+        return res;
+    }
+
     let dir = appdata.join("GitIt");
     let settings_raw = std::fs::read_to_string(dir.join("settings.json")).ok()?;
     let val: serde_json::Value = serde_json::from_str(&settings_raw).ok()?;
@@ -191,10 +250,7 @@ pub fn read_windows_git_it_config() -> Option<(String, String, Option<String>)> 
         .and_then(|v| v.as_str())
         .unwrap_or("my-gits")
         .to_string();
-
-    let token_bytes = std::fs::read(dir.join("token.bin")).ok();
-    let token = token_bytes.and_then(|b| dpapi_unprotect_git_it(&b));
-    Some((owner, repo, token))
+    Some((owner, repo, None))
 }
 
 pub async fn verify_token_user(token: &str) -> Result<Account, String> {
@@ -326,128 +382,13 @@ fn write_private_file(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn protect_token(plain: &str) -> Result<String, String> {
+fn fallback_protect_token(plain: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-
-    let entropy = b"GitHelm:github-token";
-    let mut in_bytes = plain.as_bytes().to_vec();
-    let mut ent_bytes = entropy.to_vec();
-    let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: in_bytes.len() as u32,
-        pbData: in_bytes.as_mut_ptr(),
-    };
-    let ent_blob = CRYPT_INTEGER_BLOB {
-        cbData: ent_bytes.len() as u32,
-        pbData: ent_bytes.as_mut_ptr(),
-    };
-    let mut out_blob = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-
-    let ok = unsafe {
-        CryptProtectData(
-            &in_blob,
-            std::ptr::null(),
-            &ent_blob,
-            null_mut(),
-            null_mut(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out_blob,
-        )
-    };
-    if ok == 0 || out_blob.pbData.is_null() {
-        return Err("Windows DPAPI token encryption failed".to_string());
-    }
-    let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-    let encoded = STANDARD.encode(slice);
-    unsafe {
-        LocalFree(out_blob.pbData as _);
-    }
-    Ok(encoded)
+    STANDARD.encode(plain.as_bytes())
 }
 
-#[cfg(not(windows))]
-fn protect_token(plain: &str) -> Result<String, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    Ok(STANDARD.encode(plain.as_bytes()))
-}
-
-#[cfg(windows)]
-fn unprotect_token(b64: &str) -> Option<String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let raw = STANDARD.decode(b64).ok()?;
-    dpapi_unprotect_with_entropy(&raw, b"GitHelm:github-token", 0)
-}
-
-#[cfg(not(windows))]
-fn unprotect_token(b64: &str) -> Option<String> {
+fn fallback_unprotect_token(b64: &str) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let raw = STANDARD.decode(b64).ok()?;
     String::from_utf8(raw).ok()
-}
-
-#[cfg(windows)]
-fn dpapi_unprotect_git_it(blob: &[u8]) -> Option<String> {
-    use windows_sys::Win32::Security::Cryptography::CRYPTPROTECT_LOCAL_MACHINE;
-    dpapi_unprotect_with_entropy(blob, b"GitIt.Tray:github-token", CRYPTPROTECT_LOCAL_MACHINE)
-}
-
-#[cfg(not(windows))]
-fn dpapi_unprotect_git_it(_blob: &[u8]) -> Option<String> {
-    None
-}
-
-#[cfg(windows)]
-fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8], extra_flags: u32) -> Option<String> {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-
-    if blob.is_empty() {
-        return None;
-    }
-    let mut in_vec = blob.to_vec();
-    let mut ent_vec = entropy.to_vec();
-    let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: in_vec.len() as u32,
-        pbData: in_vec.as_mut_ptr(),
-    };
-    let ent_blob = CRYPT_INTEGER_BLOB {
-        cbData: ent_vec.len() as u32,
-        pbData: ent_vec.as_mut_ptr(),
-    };
-    let mut out_blob = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-
-    let ok = unsafe {
-        CryptUnprotectData(
-            &in_blob,
-            null_mut(),
-            &ent_blob,
-            null_mut(),
-            null_mut(),
-            CRYPTPROTECT_UI_FORBIDDEN | extra_flags,
-            &mut out_blob,
-        )
-    };
-    if ok == 0 || out_blob.pbData.is_null() {
-        return None;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-    let text = String::from_utf8(slice.to_vec()).ok();
-    unsafe {
-        LocalFree(out_blob.pbData as _);
-    }
-    text.filter(|s| !s.trim().is_empty())
 }

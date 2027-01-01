@@ -46,7 +46,7 @@ priv fn write_json_line(body: str) needs { std.sys.Stdio } fails { std.sys.IoErr
 }
 
 /// Executes a single engine command against a string payload and returns a compact JSON line.
-pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.json.Bad } {
+pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, std.sys.Process, Dpapi, SealedBox } fails { std.json.Bad } {
     match cmd {
         "health" => {
             let rep = HealthReport {
@@ -71,6 +71,14 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
                     "side-by-side-diff",
                     "triage",
                     "symbols",
+                    "sqlite-store",
+                    "resident-palette",
+                    "yaml-workflow",
+                    "github-models",
+                    "domain-rules",
+                    "credential-vault",
+                    "dpapi",
+                    "sealed-box",
                 ],
             }
             std.json.encode(rep)
@@ -182,6 +190,203 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
             }
             std.json.encode(res)
         }
+        "store-open" => {
+            let req = std.json.decode<StoreOpenRequest>(payload)?
+            std.json.encode(store_open_blood(req))
+        }
+        "store-put" => {
+            let req = std.json.decode<StorePutRequest>(payload)?
+            std.json.encode(store_put_blood(req))
+        }
+        "store-get" => {
+            let req = std.json.decode<StoreGetRequest>(payload)?
+            std.json.encode(store_get_blood(req))
+        }
+        "store-stats" => {
+            let req = std.json.decode<StoreStatsRequest>(payload)?
+            std.json.encode(store_stats_blood(req))
+        }
+        "store-meta-put" => {
+            let req = std.json.decode<StoreMetaPutRequest>(payload)?
+            std.json.encode(store_meta_put_blood(req))
+        }
+        "store-meta-get" => {
+            let req = std.json.decode<StoreMetaGetRequest>(payload)?
+            std.json.encode(store_meta_get_blood(req))
+        }
+        "palette-sync" => {
+            let req = std.json.decode<PaletteSyncRequest>(payload)?
+            std.json.encode(palette_sync_blood(req))
+        }
+        "palette-query" => {
+            let req = std.json.decode<PaletteQueryRequest>(payload)?
+            std.json.encode(palette_query_blood(req))
+        }
+        "parse-workflow-inputs" => {
+            std.json.encode(parse_workflow_dispatch_inputs_blood(payload))
+        }
+        "parse-repo" => {
+            std.json.encode(parse_repo_blood(payload))
+        }
+        "parse-issue" => {
+            let req = std.json.decode<ParseIssueRequest>(payload)?
+            std.json.encode(parse_issue_blood(req.raw_json, req.repo_full_name))
+        }
+        "parse-commit-summary" => {
+            std.json.encode(parse_commit_summary_blood(payload))
+        }
+        "parse-release" => {
+            std.json.encode(parse_release_item_blood(payload))
+        }
+        "parse-notification" => {
+            std.json.encode(parse_notification_blood(payload))
+        }
+        "format-user-event" => {
+            let req = std.json.decode<FormatUserEventRequest>(payload)?
+            std.json.encode(FormatUserEventResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                summary: format_user_event_summary_blood(req.kind, req.payload_json),
+            })
+        }
+        "parse-dependabot-alerts" => {
+            std.json.encode(SecurityAlertsResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                alerts: parse_dependabot_alerts_blood(payload),
+            })
+        }
+        "parse-secret-alerts" => {
+            std.json.encode(SecurityAlertsResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                alerts: parse_secret_scanning_alerts_blood(payload),
+            })
+        }
+        "parse-code-alerts" => {
+            std.json.encode(SecurityAlertsResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                alerts: parse_code_scanning_alerts_blood(payload),
+            })
+        }
+        "summarize-security-status" => {
+            std.json.encode(SecurityStatusResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                status: summarize_security_status_blood(payload),
+            })
+        }
+        "merge-repo-topics" => {
+            let req = std.json.decode<MergeTopicsRequest>(payload)?
+            std.json.encode(MergeTopicsResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                topics: merge_repo_topics_blood(req.existing, req.add_topics, req.remove_topics),
+            })
+        }
+        "build-asset-upload-url" => {
+            let req = std.json.decode<BuildUploadUrlRequest>(payload)?
+            std.json.encode(BuildUploadUrlResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                url: build_asset_upload_url_blood(req.upload_url_template, req.filename),
+            })
+        }
+        "sanitize-artifact-filename" => {
+            std.json.encode(SanitizeFilenameResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                filename: sanitize_artifact_filename_blood(payload),
+            })
+        }
+        "parse-deep-link" => {
+            std.json.encode(parse_githelm_deep_link_blood(payload))
+        }
+        "dismiss-reasons" => {
+            std.json.encode(get_dismiss_reasons_blood(payload))
+        }
+        "parse-topic-list" => {
+            std.json.encode(parse_topic_list_blood(payload))
+        }
+        "workspace-audit" => {
+            let req = std.json.decode<WorkspaceAuditRequest>(payload)?
+            std.json.encode(summarize_workspace_audit_blood(req.repos))
+        }
+        "validate-release-tag" => {
+            std.json.encode(ValidationResult {
+                ok: true,
+                engine: ENGINE_VERSION,
+                valid: is_valid_release_tag_blood(payload),
+            })
+        }
+        "validate-actions-key" => {
+            std.json.encode(ValidationResult {
+                ok: true,
+                engine: ENGINE_VERSION,
+                valid: is_valid_actions_key_name_blood(payload),
+            })
+        }
+        "gitit-upsert" => {
+            let req = std.json.decode<GitItUpsertRequest>(payload)?
+            std.json.encode(gitit_upsert_hit_blood(req.doc, req.incoming, req.now_iso))
+        }
+        "gitit-remove" => {
+            let req = std.json.decode<GitItRemoveRequest>(payload)?
+            std.json.encode(gitit_remove_hit_blood(req.doc, req.full_name))
+        }
+        "gitit-filter" => {
+            let req = std.json.decode<GitItFilterRequest>(payload)?
+            std.json.encode(gitit_filter_hits_blood(req))
+        }
+        "vault-load" => {
+            let req = std.json.decode<VaultLoadRequest>(payload)?
+            std.json.encode(load_accounts_blood(req))
+        }
+        "vault-save" => {
+            let req = std.json.decode<VaultSaveRequest>(payload)?
+            std.json.encode(save_accounts_blood(req))
+        }
+        "vault-protect" => {
+            let req = std.json.decode<ProtectTokenRequest>(payload)?
+            let secret = std.Redacted.new(req.plain)
+            match protect_token_blood(secret, req.entropy) {
+                .Ok(b64) => std.json.encode(ProtectTokenResponse {
+                    ok: true,
+                    engine: ENGINE_VERSION,
+                    protected_b64: b64,
+                })
+                .Err(err) => std.json.encode(ProtectTokenResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    error: err,
+                })
+            }
+        }
+        "vault-unprotect" => {
+            let req = std.json.decode<UnprotectTokenRequest>(payload)?
+            let plain: Option<str> = match unprotect_token_blood(req.protected_b64, req.entropy, req.extra_flags) {
+                .Some(red) => .Some(red.into_inner())
+                .None => .None
+            }
+            std.json.encode(UnprotectTokenResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                plain: plain,
+            })
+        }
+        "vault-probe-gh" => {
+            std.json.encode(probe_gh_cli_token_blood())
+        }
+        "vault-read-gitit-local" => {
+            let req = std.json.decode<GitItLocalConfigRequest>(payload)?
+            std.json.encode(read_windows_git_it_config_blood(req))
+        }
+        "seal-github-secret" => {
+            let req = std.json.decode<SealSecretRequest>(payload)?
+            let secret = std.Redacted.new(req.secret_value)
+            std.json.encode(seal_github_secret_blood(req.public_key_b64, secret))
+        }
         _ => {
             let err = ErrorReport {
                 ok: false,
@@ -192,7 +397,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
     }
 }
 
-priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.bytes.Bytes.with_capacity(4096)
 
@@ -251,7 +456,7 @@ priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdi
     0
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
 
     match cmd {
@@ -279,7 +484,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.
             write_json_line(std.json.encode(res))?
             0
         }
-        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" => {
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" | "store-open" | "store-put" | "store-get" | "store-stats" | "store-meta-put" | "store-meta-get" | "palette-sync" | "palette-query" | "parse-workflow-inputs" | "parse-repo" | "parse-issue" | "parse-commit-summary" | "parse-release" | "parse-notification" | "format-user-event" | "parse-dependabot-alerts" | "parse-secret-alerts" | "parse-code-alerts" | "summarize-security-status" | "merge-repo-topics" | "build-asset-upload-url" | "sanitize-artifact-filename" | "parse-deep-link" | "dismiss-reasons" | "parse-topic-list" | "workspace-audit" | "validate-release-tag" | "validate-actions-key" | "gitit-upsert" | "gitit-remove" | "gitit-filter" | "vault-load" | "vault-save" | "vault-protect" | "vault-unprotect" | "vault-probe-gh" | "vault-read-gitit-local" | "seal-github-secret" => {
             let raw = read_payload(args, 1)?
             write_json_line(handle_engine_command(cmd, raw)?)?
             0
@@ -297,7 +502,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.
 
 /// Entry point for the GitHelm native Blood core engine.
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox } {
         try {
             let args = std.os.args()
             dispatch(args)?

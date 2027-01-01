@@ -1,0 +1,721 @@
+namespace githelm_engine
+
+/// Request to open an in-process Blood SQLite + bounded LRU cache + resident palette session.
+@derive(std.Json, Eq, Show)
+pub struct StoreOpenRequest {
+    pub db_path: str
+    pub max_entries: u64 = 512
+}
+
+/// Response from `store-open`.
+@derive(std.Json, Eq, Show)
+pub struct StoreOpenResponse {
+    pub ok: bool
+    pub engine: str
+    pub session_id: u64
+    pub error: str = ""
+}
+
+/// Request to store a key-value JSON payload in SQLite + bounded memory cache.
+@derive(std.Json, Eq, Show)
+pub struct StorePutRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub key: str
+    pub value_json: str
+    pub etag: str = ""
+    pub updated_at: str = ""
+}
+
+/// Request to read a key-value JSON payload from memory cache or SQLite.
+@derive(std.Json, Eq, Show)
+pub struct StoreGetRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub key: str
+}
+
+/// Response from `store-get`.
+@derive(std.Json, Eq, Show)
+pub struct StoreGetResponse {
+    pub ok: bool
+    pub engine: str
+    pub found: bool
+    pub value_json: str = ""
+    pub etag: str = ""
+    pub updated_at: str = ""
+    pub cache_hit: bool = false
+}
+
+/// Request for `store-stats`.
+@derive(std.Json, Eq, Show)
+pub struct StoreStatsRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+}
+
+/// Response from `store-stats`.
+@derive(std.Json, Eq, Show)
+pub struct StoreStatsResponse {
+    pub ok: bool
+    pub engine: str
+    pub entries: u64
+    pub last_synced: Option<str>
+    pub mem_entries: u64
+    pub palette_entries: u64
+}
+
+/// Request to store app metadata (settings, widget layout, etc.) in SQLite.
+@derive(std.Json, Eq, Show)
+pub struct StoreMetaPutRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub key: str
+    pub value_json: str
+    pub updated_at: str = ""
+}
+
+/// Request to read app metadata from SQLite.
+@derive(std.Json, Eq, Show)
+pub struct StoreMetaGetRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub key: str
+}
+
+/// Request to replace/sync the resident Command Palette candidate index in Blood.
+@derive(std.Json, Eq, Show)
+pub struct PaletteSyncRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub items: Vec<SearchCandidate>
+}
+
+/// Response from `palette-sync`.
+@derive(std.Json, Eq, Show)
+pub struct PaletteSyncResponse {
+    pub ok: bool
+    pub engine: str
+    pub indexed: u64
+    pub error: str = ""
+}
+
+/// Request to query the resident Command Palette index without resending candidates.
+@derive(std.Json, Eq, Show)
+pub struct PaletteQueryRequest {
+    pub db_path: str
+    pub session_id: u64 = 0
+    pub query: str
+    pub limit: u64 = 20
+}
+
+/// Simple status response for write operations.
+@derive(std.Json, Eq, Show)
+pub struct StoreWriteResponse {
+    pub ok: bool
+    pub engine: str
+    pub error: str = ""
+}
+
+/// In-memory cached entry stored inside `cache.Cache`.
+@derive(Eq, Show)
+struct MemCacheEntry {
+    value_json: str
+    etag: str
+    updated_at: str
+}
+
+/// Resident in-process store session kept alive via `std.hot`.
+struct StoreRuntime {
+    db_path: str
+    mem: cache.Cache<str, MemCacheEntry>
+    palette: Vec<SearchCandidate>
+    palette_loaded: bool
+}
+
+priv fn owned_text(s: str) -> bsqlite.OwnedVal {
+    bsqlite.OwnedVal.Text(std.bytes.of_str(s))
+}
+
+priv fn cell_to_str(row: view bsqlite.OutRow, col: u64) -> str {
+    if row.vals.get_view(col) is .Some(v) {
+        match v {
+            .Text(bytes) => (try std.text.from_utf8_slice(bytes.view_of())).ok() ?? ""
+            .Int(n) => std.text.show(n)
+            _ => ""
+        }
+    } else {
+        ""
+    }
+}
+
+priv fn cell_to_u64(row: view bsqlite.OutRow, col: u64) -> u64 {
+    if row.vals.get_view(col) is .Some(v) {
+        match v {
+            .Int(n) => if n < 0 { 0 } else { n.to_u64() }
+            _ => 0
+        }
+    } else {
+        0
+    }
+}
+
+priv fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS kv_cache (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, etag TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )?
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )?
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS palette_items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, tags_json TEXT NOT NULL)"
+    )?
+}
+
+priv fn open_initialized_db(db_path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(db_path)?
+    ensure_schema(mut db) catch {
+        e => {
+            db.close()
+            fail e
+        }
+    }
+    db
+}
+
+/// Opens a persistent SQLite database and creates an in-process bounded LRU cache + resident palette session.
+pub fn store_open_blood(req: StoreOpenRequest) -> StoreOpenResponse needs { std.sys.Fs } {
+    let db_res = try open_initialized_db(req.db_path)
+    match db_res {
+        .Ok(db) => {
+            db.close()
+        }
+        .Err(_) => {
+            return StoreOpenResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                session_id: 0,
+                error: "failed to initialize sqlite database",
+            }
+        }
+    }
+
+    let cap = if req.max_entries == 0 { 512 } else { req.max_entries }
+    let cfg = cache.Config { max_entries: cap }
+    let mem_res = try cache.Cache.new<str, MemCacheEntry>(cfg)
+    let mem = match mem_res {
+        .Ok(c) => c
+        .Err(_) => {
+            return StoreOpenResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                session_id: 0,
+                error: "invalid cache config",
+            }
+        }
+    }
+
+    let runtime = StoreRuntime {
+        db_path: req.db_path.clone(),
+        mem: mem,
+        palette: [],
+        palette_loaded: false,
+    }
+
+    match std.hot.try_box_new_shared(move runtime) {
+        .Ok(handle) => StoreOpenResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            session_id: handle,
+            error: "",
+        }
+        .Err(_) => StoreOpenResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            session_id: 0,
+            error: "failed to register resident store session",
+        }
+    }
+}
+
+/// Writes a single key to SQLite (`kv_cache`) and updates the bounded in-memory cache.
+pub fn store_put_blood(req: StorePutRequest) -> StoreWriteResponse needs { std.sys.Fs } {
+    let db_res = try open_initialized_db(req.db_path)
+    let db = match db_res {
+        .Ok(d) => d
+        .Err(_) => {
+            return StoreWriteResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                error: "failed to open sqlite database",
+            }
+        }
+    }
+
+    let params: Vec<bsqlite.OwnedVal> = [
+        owned_text(req.key),
+        owned_text(req.value_json),
+        owned_text(req.etag),
+        owned_text(req.updated_at),
+    ]
+    let exec_res = try db.exec_params(
+        "INSERT OR REPLACE INTO kv_cache (key, value_json, etag, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        params.view_of(),
+    )
+    if !req.updated_at.is_empty() {
+        let meta_params: Vec<bsqlite.OwnedVal> = [
+            owned_text("last_synced"),
+            owned_text(req.updated_at),
+            owned_text(req.updated_at),
+        ]
+        let meta_res = try db.exec_params(
+            "INSERT OR REPLACE INTO app_meta (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
+            meta_params.view_of(),
+        )
+        if meta_res.is_err() {
+            db.close()
+            return StoreWriteResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                error: "sqlite meta update failed",
+            }
+        }
+    }
+    db.close()
+
+    if exec_res.is_err() {
+        return StoreWriteResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "sqlite write failed",
+        }
+    }
+
+    if req.session_id > 0 {
+        let entry = MemCacheEntry {
+            value_json: req.value_json.clone(),
+            etag: req.etag.clone(),
+            updated_at: req.updated_at.clone(),
+        }
+        let key_owned = req.key.clone()
+        let _ = std.hot.try_with_box_mut<StoreRuntime, bool>(req.session_id, { rt =>
+            let _ = rt.mem.put(move key_owned, move entry)
+            true
+        })
+    }
+
+    StoreWriteResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        error: "",
+    }
+}
+
+/// Reads a single key from the bounded in-memory cache first, falling back to SQLite `kv_cache`.
+pub fn store_get_blood(req: StoreGetRequest) -> StoreGetResponse needs { std.sys.Fs } {
+    if req.session_id > 0 {
+        let mem_hit = std.hot.try_with_box_mut<StoreRuntime, Option<MemCacheEntry>>(req.session_id, { rt =>
+            rt.mem.get(req.key)
+        })
+        if mem_hit is .Some(opt_entry) {
+            if opt_entry is .Some(entry) {
+                return StoreGetResponse {
+                    ok: true,
+                    engine: ENGINE_VERSION,
+                    found: true,
+                    value_json: entry.value_json,
+                    etag: entry.etag,
+                    updated_at: entry.updated_at,
+                    cache_hit: true,
+                }
+            }
+        }
+    }
+
+    let db_res = try open_initialized_db(req.db_path)
+    let db = match db_res {
+        .Ok(d) => d
+        .Err(_) => {
+            return StoreGetResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                found: false,
+            }
+        }
+    }
+
+    let params: Vec<bsqlite.OwnedVal> = [owned_text(req.key)]
+    let rows_res = try db.query_params(
+        "SELECT value_json, etag, updated_at FROM kv_cache WHERE key = ?1 LIMIT 1",
+        params.view_of(),
+    )
+    db.close()
+
+    let rows = match rows_res {
+        .Ok(r) => r
+        .Err(_) => {
+            return StoreGetResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                found: false,
+            }
+        }
+    }
+
+    if rows.get(0) is .Some(row) {
+        let val = cell_to_str(row, 0)
+        let etag = cell_to_str(row, 1)
+        let updated = cell_to_str(row, 2)
+
+        if req.session_id > 0 {
+            let entry = MemCacheEntry {
+                value_json: val.clone(),
+                etag: etag.clone(),
+                updated_at: updated.clone(),
+            }
+            let key_owned = req.key.clone()
+            let _ = std.hot.try_with_box_mut<StoreRuntime, bool>(req.session_id, { rt =>
+                let _ = rt.mem.put(move key_owned, move entry)
+                true
+            })
+        }
+
+        StoreGetResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: true,
+            value_json: val,
+            etag: etag,
+            updated_at: updated,
+            cache_hit: false,
+        }
+    } else {
+        StoreGetResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: false,
+        }
+    }
+}
+
+/// Returns entry counts and last sync timestamp from SQLite + resident memory state.
+pub fn store_stats_blood(req: StoreStatsRequest) -> StoreStatsResponse needs { std.sys.Fs } {
+    let entries: u64 = 0
+    let last_synced: Option<str> = .None
+
+    let db_res = try open_initialized_db(req.db_path)
+    match db_res {
+        .Ok(db) => {
+            let count_res = try db.query("SELECT COUNT(*) FROM kv_cache")
+            if count_res is .Ok(rows) {
+                if rows.get(0) is .Some(row) {
+                    entries = cell_to_u64(row, 0)
+                }
+            }
+            let sync_params: Vec<bsqlite.OwnedVal> = [owned_text("last_synced")]
+            let sync_res = try db.query_params(
+                "SELECT value_json FROM app_meta WHERE key = ?1 LIMIT 1",
+                sync_params.view_of(),
+            )
+            if sync_res is .Ok(rows) {
+                if rows.get(0) is .Some(row) {
+                    let s = cell_to_str(row, 0)
+                    if !s.is_empty() {
+                        last_synced = .Some(s)
+                    }
+                }
+            }
+            db.close()
+        }
+        .Err(_) => {}
+    }
+
+    let mem_entries: u64 = 0
+    let palette_entries: u64 = 0
+    if req.session_id > 0 {
+        let counts = std.hot.try_with_box<StoreRuntime, (u64, u64)>(req.session_id, { rt =>
+            (rt.mem.len(), rt.palette.len())
+        })
+        if counts is .Some(pair) {
+            mem_entries = pair.0
+            palette_entries = pair.1
+        }
+    }
+
+    StoreStatsResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        entries: entries,
+        last_synced: last_synced,
+        mem_entries: mem_entries,
+        palette_entries: palette_entries,
+    }
+}
+
+/// Writes an app metadata document (settings, widget layout, etc.) into SQLite `app_meta`.
+pub fn store_meta_put_blood(req: StoreMetaPutRequest) -> StoreWriteResponse needs { std.sys.Fs } {
+    let db_res = try open_initialized_db(req.db_path)
+    let db = match db_res {
+        .Ok(d) => d
+        .Err(_) => {
+            return StoreWriteResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                error: "failed to open sqlite database",
+            }
+        }
+    }
+
+    let params: Vec<bsqlite.OwnedVal> = [
+        owned_text(req.key),
+        owned_text(req.value_json),
+        owned_text(req.updated_at),
+    ]
+    let exec_res = try db.exec_params(
+        "INSERT OR REPLACE INTO app_meta (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
+        params.view_of(),
+    )
+    db.close()
+
+    if exec_res.is_err() {
+        StoreWriteResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "sqlite meta write failed",
+        }
+    } else {
+        StoreWriteResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            error: "",
+        }
+    }
+}
+
+/// Reads an app metadata document from SQLite `app_meta`.
+pub fn store_meta_get_blood(req: StoreMetaGetRequest) -> StoreGetResponse needs { std.sys.Fs } {
+    let db_res = try open_initialized_db(req.db_path)
+    let db = match db_res {
+        .Ok(d) => d
+        .Err(_) => {
+            return StoreGetResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                found: false,
+            }
+        }
+    }
+
+    let params: Vec<bsqlite.OwnedVal> = [owned_text(req.key)]
+    let rows_res = try db.query_params(
+        "SELECT value_json, updated_at FROM app_meta WHERE key = ?1 LIMIT 1",
+        params.view_of(),
+    )
+    db.close()
+
+    let rows = match rows_res {
+        .Ok(r) => r
+        .Err(_) => {
+            return StoreGetResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                found: false,
+            }
+        }
+    }
+
+    if rows.get(0) is .Some(row) {
+        StoreGetResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: true,
+            value_json: cell_to_str(row, 0),
+            etag: "",
+            updated_at: cell_to_str(row, 1),
+            cache_hit: false,
+        }
+    } else {
+        StoreGetResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: false,
+        }
+    }
+}
+
+priv fn load_palette_from_db(db_path: str) -> Vec<SearchCandidate> needs { std.sys.Fs } {
+    let out: Vec<SearchCandidate> = []
+    let db_res = try open_initialized_db(db_path)
+    let db = match db_res {
+        .Ok(d) => d
+        .Err(_) => return out
+    }
+
+    let rows_res = try db.query("SELECT id, kind, title, subtitle, tags_json FROM palette_items")
+    db.close()
+
+    let rows = match rows_res {
+        .Ok(r) => r
+        .Err(_) => return out
+    }
+
+    for i in 0..rows.len() {
+        if rows.get(i) is .Some(row) {
+            let tags_raw = cell_to_str(row, 4)
+            let tags = (try std.json.decode<Vec<str>>(tags_raw)).ok() ?? []
+            out.push(SearchCandidate {
+                id: cell_to_str(row, 0),
+                kind: cell_to_str(row, 1),
+                title: cell_to_str(row, 2),
+                subtitle: cell_to_str(row, 3),
+                tags: tags,
+            })
+        }
+    }
+    out
+}
+
+/// Replaces the resident Command Palette index in memory and persists it to SQLite.
+pub fn palette_sync_blood(req: PaletteSyncRequest) -> PaletteSyncResponse needs { std.sys.Fs } {
+    let count = req.items.len()
+    let db_res = try open_initialized_db(req.db_path)
+    match db_res {
+        .Ok(db) => {
+            let del_res = try db.exec("DELETE FROM palette_items")
+            if del_res.is_err() {
+                db.close()
+                return PaletteSyncResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    indexed: 0,
+                    error: "sqlite palette clear failed",
+                }
+            }
+            for item in req.items {
+                let tags_json = std.json.encode(item.tags)
+                let params: Vec<bsqlite.OwnedVal> = [
+                    owned_text(item.id),
+                    owned_text(item.kind),
+                    owned_text(item.title),
+                    owned_text(item.subtitle),
+                    owned_text(tags_json),
+                ]
+                let ins_res = try db.exec_params(
+                    "INSERT OR REPLACE INTO palette_items (id, kind, title, subtitle, tags_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params.view_of(),
+                )
+                if ins_res.is_err() {
+                    db.close()
+                    return PaletteSyncResponse {
+                        ok: false,
+                        engine: ENGINE_VERSION,
+                        indexed: 0,
+                        error: "sqlite palette insert failed",
+                    }
+                }
+            }
+            db.close()
+        }
+        .Err(_) => {}
+    }
+
+    if req.session_id > 0 {
+        let _ = std.hot.try_with_box_mut<StoreRuntime, bool>(req.session_id, { rt =>
+            rt.palette = req.items.clone()
+            rt.palette_loaded = true
+            true
+        })
+    }
+
+    PaletteSyncResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        indexed: count,
+        error: "",
+    }
+}
+
+priv fn score_candidate_with_fuzzy(mut matcher: fuzzy.Matcher, item: SearchCandidate, raw_query: str) -> u64 {
+    let q = raw_query.trim()
+    if q.is_empty() {
+        return 100
+    }
+    let base = score_candidate(item, q)
+    let needle = std.bytes.of_str(q)
+    let title_bytes = std.bytes.of_str(item.title)
+    let bonus: u64 = match matcher.score_only(needle.view_of(), title_bytes.view_of()) {
+        .Some(sc) => if sc > 0 { sc.to_u64() } else { 1 }
+        .None => 0
+    }
+    if base > 0 {
+        base + (bonus / 2)
+    } else if bonus > 0 {
+        bonus
+    } else {
+        0
+    }
+}
+
+priv fn run_resident_palette_search(items: Vec<SearchCandidate>, query: str, limit: u64) -> SearchResponse {
+    let total = items.len()
+    let cap = if limit == 0 { 20 } else { limit }
+    let matcher = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    let hits: Vec<SearchHit> = []
+
+    for item in items {
+        let s = score_candidate_with_fuzzy(mut matcher, item, query)
+        if s > 0 {
+            hits.push(SearchHit {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                title: item.title.clone(),
+                subtitle: item.subtitle.clone(),
+                score: s,
+            })
+        }
+    }
+
+    hits.sort_by { a, b =>
+        let primary = b.score.cmp(a.score)
+        if primary is .Equal { a.title.cmp(b.title) } else { primary }
+    }
+
+    if hits.len() > cap {
+        hits.truncate(cap)
+    }
+
+    SearchResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        total_scanned: total,
+        matches: hits,
+    }
+}
+
+/// Queries the resident Command Palette index in Blood using `pkg/fuzzy` without resending candidates.
+pub fn palette_query_blood(req: PaletteQueryRequest) -> SearchResponse needs { std.sys.Fs } {
+    if req.session_id > 0 {
+        let needs_load = std.hot.try_with_box<StoreRuntime, bool>(req.session_id, { rt =>
+            !rt.palette_loaded
+        }) ?? false
+
+        if needs_load {
+            let loaded = load_palette_from_db(req.db_path)
+            let _ = std.hot.try_with_box_mut<StoreRuntime, bool>(req.session_id, { rt =>
+                rt.palette = loaded.clone()
+                rt.palette_loaded = true
+                true
+            })
+        }
+
+        let res_opt = std.hot.try_with_box<StoreRuntime, SearchResponse>(req.session_id, { rt =>
+            run_resident_palette_search(rt.palette, req.query, req.limit)
+        })
+        if res_opt is .Some(res) {
+            return res
+        }
+    }
+
+    let items = load_palette_from_db(req.db_path)
+    run_resident_palette_search(items, req.query, req.limit)
+}

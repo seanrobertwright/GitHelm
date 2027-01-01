@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -12,7 +12,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, isTauriRuntime } from '../../lib/api';
 import type {
   CodeSearchHit,
   GitItHit,
@@ -218,10 +218,8 @@ export function CommandPalette({
     };
   }, [open, effectiveMode, codeQuery]);
 
-  useEffect(() => {
-    if (!open) return;
-
-    const candidates: SearchCandidate[] = [
+  const candidates = useMemo<SearchCandidate[]>(() => {
+    const list: SearchCandidate[] = [
       { id: 'room:home', kind: 'command', title: 'Go to Morning Briefing (Home)', subtitle: 'Dashboard overview', tags: ['home', 'dashboard'] },
       { id: 'room:inbox', kind: 'command', title: 'Go to Smart Triage Inbox', subtitle: 'Human mentions & review requests', tags: ['notifications', 'inbox'] },
       { id: 'room:local', kind: 'command', title: 'Go to Local Git Workshop', subtitle: 'Snapshots, branches & sync on this PC', tags: ['local', 'git'] },
@@ -236,7 +234,7 @@ export function CommandPalette({
       const k = r.full_name.toLowerCase();
       if (seenRepos.has(k)) continue;
       seenRepos.add(k);
-      candidates.push({
+      list.push({
         id: `repo:${r.full_name}`,
         kind: 'repo',
         title: r.full_name,
@@ -246,7 +244,7 @@ export function CommandPalette({
     }
 
     for (const h of gitItHits) {
-      candidates.push({
+      list.push({
         id: `hit:${h.fullName}`,
         kind: 'git-it',
         title: h.fullName,
@@ -256,7 +254,7 @@ export function CommandPalette({
     }
 
     for (const l of localRepos) {
-      candidates.push({
+      list.push({
         id: `local:${l.path}`,
         kind: 'local',
         title: `${l.name} (${l.branch})`,
@@ -266,7 +264,7 @@ export function CommandPalette({
     }
 
     for (const item of attentionItems) {
-      candidates.push({
+      list.push({
         id: `issue:${item.repo_full_name}#${item.number}`,
         kind: item.is_pr ? 'pr' : 'issue',
         title: `${item.repo_full_name} #${item.number}: ${item.title}`,
@@ -274,9 +272,40 @@ export function CommandPalette({
         tags: item.labels.map((lb) => lb.name),
       });
     }
+    return list;
+  }, [myRepos, trendingRepos, localRepos, gitItHits, attentionItems]);
+
+  const [paletteSyncedSeq, setPaletteSyncedSeq] = useState(0);
+
+  // Sync candidates into the resident Blood SQLite + memory index only when data changes, not per keystroke.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    api
+      .bloodPaletteSync(candidates)
+      .then(() => {
+        if (!cancelled) setPaletteSyncedSeq((n) => n + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [candidates]);
+
+  useEffect(() => {
+    if (!open || effectiveMode !== 'jump') return;
 
     let cancelled = false;
-    api.bloodSearch(query, candidates, 20).then((res) => {
+    const run = isTauriRuntime()
+      ? api
+          .bloodPaletteQuery(query, 20)
+          .then((res) =>
+            res.total_scanned > 0 ? res : api.bloodSearch(query, candidates, 20),
+          )
+          .catch(() => api.bloodSearch(query, candidates, 20))
+      : api.bloodSearch(query, candidates, 20);
+
+    run.then((res) => {
       if (cancelled) return;
       setMatches(res.matches);
       setEngineTag(res.engine);
@@ -288,7 +317,7 @@ export function CommandPalette({
     return () => {
       cancelled = true;
     };
-  }, [open, query, myRepos, trendingRepos, localRepos, gitItHits, attentionItems, onSearchMsUpdate]);
+  }, [open, effectiveMode, query, candidates, paletteSyncedSeq, onSearchMsUpdate]);
 
   if (!open) return null;
 

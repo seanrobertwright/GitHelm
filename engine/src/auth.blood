@@ -1,0 +1,430 @@
+namespace githelm_engine
+
+/// Cross-platform DPAPI C FFI service (`c/dpapi_win.c` on Windows with `crypt32`/`kernel32`, `c/dpapi_stub.c` elsewhere).
+extern service Dpapi {
+    fn protect(
+        plain: [u8],
+        entropy: [u8],
+        mut out_buf: [u8],
+        mut out_len: u64,
+    ) -> i32 = "githelm_dpapi_protect"
+
+    fn unprotect(
+        blob: [u8],
+        entropy: [u8],
+        extra_flags: u32,
+        mut out_buf: [u8],
+        mut out_len: u64,
+    ) -> i32 = "githelm_dpapi_unprotect"
+}
+
+/// Persisted account record stored in `accounts.json`.
+@derive(std.Json, Eq, Show)
+pub struct StoredAccountRecord {
+    pub login: str
+    pub name: str
+    pub avatar_url: str
+    pub html_url: str
+    pub auth_source: str
+    pub protected_token_b64: str
+}
+
+/// Disk envelope for `accounts.json`.
+@derive(std.Json, Eq, Show)
+pub struct PersistedAuthDoc {
+    pub active_login: Option<str> = .None
+    pub accounts: Vec<StoredAccountRecord> = []
+}
+
+/// Account payload exchanged between Rust host and Blood credential vault.
+@derive(std.Json, Eq, Show)
+pub struct VaultAccount {
+    pub login: str
+    pub name: str
+    pub avatar_url: str
+    pub html_url: str
+    pub auth_source: str
+    pub token: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VaultLoadRequest {
+    pub accounts_path: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VaultLoadResponse {
+    pub ok: bool
+    pub engine: str
+    pub active_login: Option<str> = .None
+    pub accounts: Vec<VaultAccount> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VaultSaveRequest {
+    pub accounts_path: str
+    pub active_login: Option<str> = .None
+    pub accounts: Vec<VaultAccount>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VaultSaveResponse {
+    pub ok: bool
+    pub engine: str
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GhCliProbeResponse {
+    pub ok: bool
+    pub engine: str
+    pub available: bool
+    pub token: Option<str> = .None
+    pub login: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItLocalConfigRequest {
+    pub appdata_dir: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItLocalConfigResponse {
+    pub ok: bool
+    pub engine: str
+    pub found: bool
+    pub owner: str = ""
+    pub repo: str = "my-gits"
+    pub token: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProtectTokenRequest {
+    pub plain: str
+    pub entropy: str = "GitHelm:github-token"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProtectTokenResponse {
+    pub ok: bool
+    pub engine: str
+    pub protected_b64: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UnprotectTokenRequest {
+    pub protected_b64: str
+    pub entropy: str = "GitHelm:github-token"
+    pub extra_flags: u32 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UnprotectTokenResponse {
+    pub ok: bool
+    pub engine: str
+    pub plain: Option<str> = .None
+}
+
+/// Protects a secret token using Windows DPAPI (or passthrough on non-Windows) and returns base64.
+pub fn protect_token_blood(secret: std.Redacted<str>, entropy_str: str) -> Result<str, str> needs { Dpapi } {
+    let plain_bytes = std.bytes.of_str(secret.expose().to_owned())
+    let ent_bytes = std.bytes.of_str(entropy_str)
+    let cap: u64 = plain_bytes.len() + 512
+    let out_buf = Vec.filled<u8>(cap, 0)
+    let out_len: u64 = 0
+
+    let rc = Dpapi.protect(
+        plain_bytes.view_of(),
+        ent_bytes.view_of(),
+        mut out_buf.view_of_mut(),
+        mut out_len,
+    )
+    if rc == 2 && out_len > 0 && out_len <= 65536 {
+        let resized = Vec.filled<u8>(out_len, 0)
+        let out_len2: u64 = 0
+        let rc2 = Dpapi.protect(
+            plain_bytes.view_of(),
+            ent_bytes.view_of(),
+            mut resized.view_of_mut(),
+            mut out_len2,
+        )
+        if rc2 != 0 {
+            return .Err("DPAPI token protection failed")
+        }
+        let slice = resized.slice(0, out_len2)
+        return .Ok(std.enc.base64_str(slice.view_of(), std.enc.Base64.Standard))
+    }
+    if rc != 0 {
+        return .Err("DPAPI token protection failed")
+    }
+    let slice = out_buf.slice(0, out_len)
+    .Ok(std.enc.base64_str(slice.view_of(), std.enc.Base64.Standard))
+}
+
+/// Unprotects raw DPAPI bytes with the supplied entropy and flags, returning a `std.Redacted<str>`.
+pub fn unprotect_bytes_blood(
+    raw_blob: [u8],
+    entropy_str: str,
+    extra_flags: u32,
+) -> Option<std.Redacted<str>> needs { Dpapi } {
+    if raw_blob.len() == 0 {
+        return .None
+    }
+    let ent_bytes = std.bytes.of_str(entropy_str)
+    let cap: u64 = raw_blob.len() + 256
+    let out_buf = Vec.filled<u8>(cap, 0)
+    let out_len: u64 = 0
+
+    let rc = Dpapi.unprotect(
+        raw_blob,
+        ent_bytes.view_of(),
+        extra_flags,
+        mut out_buf.view_of_mut(),
+        mut out_len,
+    )
+    if rc == 2 && out_len > 0 && out_len <= 65536 {
+        let resized = Vec.filled<u8>(out_len, 0)
+        let out_len2: u64 = 0
+        let rc2 = Dpapi.unprotect(
+            raw_blob,
+            ent_bytes.view_of(),
+            extra_flags,
+            mut resized.view_of_mut(),
+            mut out_len2,
+        )
+        if rc2 != 0 {
+            return .None
+        }
+        let slice = resized.slice(0, out_len2)
+        let text = (try std.text.from_utf8_slice(slice.view_of())).ok() ?? ""
+        if text.trim().is_empty() { return .None }
+        return .Some(std.Redacted.new(move text))
+    }
+    if rc != 0 {
+        return .None
+    }
+    let slice = out_buf.slice(0, out_len)
+    let text = (try std.text.from_utf8_slice(slice.view_of())).ok() ?? ""
+    if text.trim().is_empty() { return .None }
+    .Some(std.Redacted.new(move text))
+}
+
+/// Unprotects a base64-encoded DPAPI token string.
+pub fn unprotect_token_blood(
+    b64: str,
+    entropy_str: str,
+    extra_flags: u32,
+) -> Option<std.Redacted<str>> needs { Dpapi } {
+    let raw_bytes = std.bytes.of_str(b64.trim())
+    let decoded = (try std.enc.base64_decode_vec(raw_bytes.view_of(), std.enc.Base64.Standard)).ok()
+    let .Some(blob) = decoded else { return .None }
+    unprotect_bytes_blood(blob.view_of(), entropy_str, extra_flags)
+}
+
+/// Loads and decrypts all persisted GitHelm accounts from `accounts.json`.
+pub fn load_accounts_blood(req: VaultLoadRequest) -> VaultLoadResponse needs { std.sys.Fs, Dpapi } {
+    let raw_opt = (try std.sys.Fs.read_text(req.accounts_path)).ok()
+    let .Some(raw) = raw_opt else {
+        return VaultLoadResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            active_login: .None,
+            accounts: [],
+        }
+    }
+    let doc_opt = (try std.json.decode<PersistedAuthDoc>(raw)).ok()
+    let .Some(doc) = doc_opt else {
+        return VaultLoadResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            active_login: .None,
+            accounts: [],
+        }
+    }
+
+    let out: Vec<VaultAccount> = []
+    for rec in doc.accounts {
+        if unprotect_token_blood(rec.protected_token_b64, "GitHelm:github-token", 0) is .Some(tok) {
+            out.push(VaultAccount {
+                login: rec.login.clone(),
+                name: rec.name.clone(),
+                avatar_url: rec.avatar_url.clone(),
+                html_url: rec.html_url.clone(),
+                auth_source: rec.auth_source.clone(),
+                token: tok.into_inner(),
+            })
+        }
+    }
+
+    VaultLoadResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        active_login: doc.active_login,
+        accounts: out,
+    }
+}
+
+/// Encrypts and writes all GitHelm accounts to `accounts.json`.
+pub fn save_accounts_blood(req: VaultSaveRequest) -> VaultSaveResponse needs { std.sys.Fs, Dpapi } {
+    let records: Vec<StoredAccountRecord> = []
+    for acc in req.accounts {
+        let tok_redacted = std.Redacted.new(acc.token.clone())
+        match protect_token_blood(tok_redacted, "GitHelm:github-token") {
+            .Ok(protected) => {
+                records.push(StoredAccountRecord {
+                    login: acc.login.clone(),
+                    name: acc.name.clone(),
+                    avatar_url: acc.avatar_url.clone(),
+                    html_url: acc.html_url.clone(),
+                    auth_source: acc.auth_source.clone(),
+                    protected_token_b64: protected,
+                })
+            }
+            .Err(msg) => {
+                return VaultSaveResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    error: msg,
+                }
+            }
+        }
+    }
+
+    let doc = PersistedAuthDoc {
+        active_login: req.active_login.clone(),
+        accounts: records,
+    }
+    let encoded = std.json.encode(doc)
+    let pretty = (try std.json.format_pretty(encoded)).ok() ?? encoded
+
+    let norm_path = req.accounts_path.replace("\\", "/")
+    let parent_opt = (try std.path.parent(norm_path)).ok()
+    if parent_opt is .Some(p) {
+        let already_exists = (try std.sys.Fs.exists(p)).ok() ?? false
+        if !p.is_empty() && !already_exists {
+            let mk_res = try std.sys.Fs.make_dir_all(p)
+            if mk_res.is_err() {
+                return VaultSaveResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    error: "failed to create accounts directory",
+                }
+            }
+        }
+    }
+
+    let write_res = try std.sys.write_text(req.accounts_path, pretty)
+    if write_res.is_err() {
+        VaultSaveResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "failed to write accounts.json",
+        }
+    } else {
+        VaultSaveResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            error: "",
+        }
+    }
+}
+
+/// Probes the local GitHub CLI (`gh auth token` + `gh api user --jq .login`) via `std.sys.Process`.
+pub fn probe_gh_cli_token_blood() -> GhCliProbeResponse needs { std.sys.Process } {
+    let cmd = std.sys.command("gh")
+    cmd.args = ["auth", "token"]
+    let tok_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(tok_out) = tok_opt else {
+        return GhCliProbeResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            available: false,
+        }
+    }
+    let tok = tok_out.stdout.trim()
+    if tok.is_empty() {
+        return GhCliProbeResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            available: false,
+        }
+    }
+
+    let ucmd = std.sys.command("gh")
+    ucmd.args = ["api", "user", "--jq", ".login"]
+    let uo_opt: Option<std.sys.Output> = try std.sys.Process.run(ucmd)
+    let login: Option<str> = match uo_opt {
+        .Some(uo) => {
+            let s = uo.stdout.trim()
+            if s.is_empty() { .None } else { .Some(s) }
+        }
+        .None => .None
+    }
+
+    GhCliProbeResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        available: true,
+        token: .Some(tok),
+        login: login,
+    }
+}
+
+/// Reads `%APPDATA%\GitIt\settings.json` and decrypts `token.bin` via DPAPI (LocalMachine flag = 0x4).
+pub fn read_windows_git_it_config_blood(req: GitItLocalConfigRequest) -> GitItLocalConfigResponse needs { std.sys.Fs, Dpapi } {
+    if req.appdata_dir.trim().is_empty() {
+        return GitItLocalConfigResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: false,
+        }
+    }
+    let dir = std.path.join(req.appdata_dir, "GitIt")
+    let settings_path = std.path.join(dir, "settings.json")
+    let raw_opt = (try std.sys.Fs.read_text(settings_path)).ok()
+    let .Some(raw) = raw_opt else {
+        return GitItLocalConfigResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            found: false,
+        }
+    }
+
+    let bytes = std.bytes.of_str(raw)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let owner = {
+        let o1 = c_str(c, "Owner")
+        if !o1.is_empty() { o1 } else { c_str(c, "owner") }
+    }
+    let repo = {
+        let r1 = c_str(c, "Repo")
+        if !r1.is_empty() {
+            r1
+        } else {
+            let r2 = c_str(c, "repo")
+            if !r2.is_empty() { r2 } else { "my-gits" }
+        }
+    }
+
+    let token_path = std.path.join(dir, "token.bin")
+    let token: Option<str> = match (try std.sys.Fs.read(token_path)).ok() {
+        .Some(blob) => {
+            // CRYPTPROTECT_LOCAL_MACHINE = 0x4
+            match unprotect_bytes_blood(blob.view_of(), "GitIt.Tray:github-token", 4) {
+                .Some(red) => .Some(red.into_inner())
+                .None => .None
+            }
+        }
+        .None => .None
+    }
+
+    GitItLocalConfigResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        found: true,
+        owner: owner,
+        repo: repo,
+        token: token,
+    }
+}

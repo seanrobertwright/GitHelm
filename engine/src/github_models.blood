@@ -1,0 +1,1093 @@
+namespace githelm_engine
+
+@derive(std.Json, Eq, Show)
+pub struct ReactionCounts {
+    pub plus_one: u64 = 0
+    pub minus_one: u64 = 0
+    pub laugh: u64 = 0
+    pub hooray: u64 = 0
+    pub confused: u64 = 0
+    pub heart: u64 = 0
+    pub rocket: u64 = 0
+    pub eyes: u64 = 0
+    pub total_count: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LabelInfo {
+    pub name: str
+    pub color: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RepoSummaryModel {
+    pub id: u64
+    pub full_name: str
+    pub name: str
+    pub owner: str
+    pub owner_avatar: str
+    pub description: str
+    pub private: bool
+    pub fork: bool
+    pub html_url: str
+    pub language: str
+    pub stargazers_count: u64
+    pub forks_count: u64
+    pub open_issues_count: u64
+    pub default_branch: str
+    pub updated_at: str
+    pub topics: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct IssueItemModel {
+    pub id: u64
+    pub number: u64
+    pub title: str
+    pub state: str
+    pub body: str
+    pub user_login: str
+    pub user_avatar: str
+    pub labels: Vec<LabelInfo>
+    pub assignees: Vec<str>
+    pub milestone_title: Option<str>
+    pub milestone_number: Option<u64>
+    pub reactions: ReactionCounts
+    pub comments_count: u64
+    pub created_at: str
+    pub updated_at: str
+    pub html_url: str
+    pub repo_full_name: str
+    pub is_pr: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CommitSummaryModel {
+    pub sha: str
+    pub short_sha: str
+    pub message: str
+    pub body: str
+    pub author_name: str
+    pub author_login: str
+    pub author_avatar: str
+    pub date: str
+    pub html_url: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReleaseAssetModel {
+    pub name: str
+    pub size: u64
+    pub download_count: u64
+    pub browser_download_url: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReleaseItemModel {
+    pub id: u64
+    pub tag_name: str
+    pub name: str
+    pub body: str
+    pub draft: bool
+    pub prerelease: bool
+    pub published_at: str
+    pub html_url: str
+    pub upload_url: str
+    pub assets: Vec<ReleaseAssetModel>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NotificationItemModel {
+    pub id: str
+    pub unread: bool
+    pub reason: str
+    pub updated_at: str
+    pub subject_title: str
+    pub subject_type: str
+    pub subject_number: Option<u64>
+    pub repo_full_name: str
+    pub bucket: str
+    pub priority: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SecurityAlertItemModel {
+    pub source: str
+    pub number: u64
+    pub state: str
+    pub severity: str
+    pub title: str
+    pub detail: str
+    pub location: str
+    pub html_url: str
+    pub created_at: str
+    pub dismissed_reason: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkflowDispatchInputModel {
+    pub name: str
+    pub description: str = ""
+    pub required: bool = false
+    pub input_type: str = "string"
+    pub default_value: str = ""
+    pub options: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkflowDispatchSchemaModel {
+    pub ok: bool = true
+    pub engine: str = ENGINE_VERSION
+    pub supports_dispatch: bool
+    pub inputs: Vec<WorkflowDispatchInputModel>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ParseIssueRequest {
+    pub raw_json: str
+    pub repo_full_name: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FormatUserEventRequest {
+    pub kind: str
+    pub payload_json: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FormatUserEventResponse {
+    pub ok: bool
+    pub engine: str
+    pub summary: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MergeTopicsRequest {
+    pub existing: Vec<str>
+    pub add_topics: Vec<str>
+    pub remove_topics: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MergeTopicsResponse {
+    pub ok: bool
+    pub engine: str
+    pub topics: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BuildUploadUrlRequest {
+    pub upload_url_template: str
+    pub filename: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BuildUploadUrlResponse {
+    pub ok: bool
+    pub engine: str
+    pub url: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SanitizeFilenameResponse {
+    pub ok: bool
+    pub engine: str
+    pub filename: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SecurityAlertsResponse {
+    pub ok: bool
+    pub engine: str
+    pub alerts: Vec<SecurityAlertItemModel>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SecurityStatusResponse {
+    pub ok: bool
+    pub engine: str
+    pub status: str
+}
+
+pub fn c_str(c: std.json.Cursor, key: str) -> str {
+    let opt: Option<str> = match try c.opt_str(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+    opt ?? ""
+}
+
+priv fn c_opt_str(c: std.json.Cursor, key: str) -> Option<str> {
+    match try c.opt_str(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+}
+
+priv fn c_u64(c: std.json.Cursor, key: str) -> u64 {
+    let opt: Option<u64> = match try c.opt_u64(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+    opt ?? 0
+}
+
+priv fn c_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    match try c.opt_u64(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+}
+
+priv fn c_bool(c: std.json.Cursor, key: str) -> bool {
+    let opt: Option<bool> = match try c.opt_bool(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+    opt ?? false
+}
+
+priv fn c_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    match try c.opt_field(key) {
+        .Ok(v) => v
+        .Err(_) => .None
+    }
+}
+
+priv fn c_has_field(c: std.json.Cursor, key: str) -> bool {
+    c_field(c, key).is_some()
+}
+
+/// Parses GitHub reactions object using zero-copy `std.json.Cursor`.
+pub fn parse_reactions_cursor(c: std.json.Cursor) -> ReactionCounts {
+    ReactionCounts {
+        plus_one: c_u64(c, "+1"),
+        minus_one: c_u64(c, "-1"),
+        laugh: c_u64(c, "laugh"),
+        hooray: c_u64(c, "hooray"),
+        confused: c_u64(c, "confused"),
+        heart: c_u64(c, "heart"),
+        rocket: c_u64(c, "rocket"),
+        eyes: c_u64(c, "eyes"),
+        total_count: c_u64(c, "total_count"),
+    }
+}
+
+/// Normalizes a GitHub repository JSON payload into `RepoSummaryModel`.
+pub fn parse_repo_blood(raw_json: str) -> RepoSummaryModel {
+    let bytes = std.bytes.of_str(raw_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let owner_login = match c_field(c, "owner") {
+        .Some(oc) => c_str(oc, "login")
+        .None => ""
+    }
+    let owner_avatar = match c_field(c, "owner") {
+        .Some(oc) => c_str(oc, "avatar_url")
+        .None => ""
+    }
+    let default_branch = c_str(c, "default_branch")
+    let topics: Vec<str> = []
+    if c_field(c, "topics") is .Some(tc) {
+        let cur = tc
+        loop {
+            let next_opt = (try cur.next_elem()).ok() ?? .None
+            let .Some(el) = next_opt else { break }
+            if (try el.as_str()).ok() is .Some(ts) {
+                topics.push(ts)
+            }
+        }
+    }
+
+    RepoSummaryModel {
+        id: c_u64(c, "id"),
+        full_name: c_str(c, "full_name"),
+        name: c_str(c, "name"),
+        owner: owner_login,
+        owner_avatar: owner_avatar,
+        description: c_str(c, "description"),
+        private: c_bool(c, "private"),
+        fork: c_bool(c, "fork"),
+        html_url: c_str(c, "html_url"),
+        language: c_str(c, "language"),
+        stargazers_count: c_u64(c, "stargazers_count"),
+        forks_count: c_u64(c, "forks_count"),
+        open_issues_count: c_u64(c, "open_issues_count"),
+        default_branch: if default_branch.is_empty() { "main" } else { default_branch },
+        updated_at: c_str(c, "updated_at"),
+        topics: topics,
+    }
+}
+
+/// Normalizes a GitHub issue or pull request JSON payload into `IssueItemModel`.
+pub fn parse_issue_blood(raw_json: str, repo_full_name: str) -> IssueItemModel {
+    let bytes = std.bytes.of_str(raw_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+
+    let labels: Vec<LabelInfo> = []
+    if c_field(c, "labels") is .Some(lc) {
+        let cur = lc
+        loop {
+            let next_opt = (try cur.next_elem()).ok() ?? .None
+            let .Some(el) = next_opt else { break }
+            labels.push(LabelInfo {
+                name: c_str(el, "name"),
+                color: c_str(el, "color"),
+            })
+        }
+    }
+
+    let assignees: Vec<str> = []
+    if c_field(c, "assignees") is .Some(ac) {
+        let cur = ac
+        loop {
+            let next_opt = (try cur.next_elem()).ok() ?? .None
+            let .Some(el) = next_opt else { break }
+            let login = c_str(el, "login")
+            if !login.is_empty() {
+                assignees.push(login)
+            }
+        }
+    }
+
+    let milestone_title: Option<str> = match c_field(c, "milestone") {
+        .Some(mc) => c_opt_str(mc, "title")
+        .None => .None
+    }
+    let milestone_number: Option<u64> = match c_field(c, "milestone") {
+        .Some(mc) => c_opt_u64(mc, "number")
+        .None => .None
+    }
+
+    let user_login = match c_field(c, "user") {
+        .Some(uc) => c_str(uc, "login")
+        .None => ""
+    }
+    let user_avatar = match c_field(c, "user") {
+        .Some(uc) => c_str(uc, "avatar_url")
+        .None => ""
+    }
+    let reactions = match c_field(c, "reactions") {
+        .Some(rc) => parse_reactions_cursor(rc)
+        .None => ReactionCounts {}
+    }
+
+    IssueItemModel {
+        id: c_u64(c, "id"),
+        number: c_u64(c, "number"),
+        title: c_str(c, "title"),
+        state: c_str(c, "state"),
+        body: c_str(c, "body"),
+        user_login: user_login,
+        user_avatar: user_avatar,
+        labels: labels,
+        assignees: assignees,
+        milestone_title: milestone_title,
+        milestone_number: milestone_number,
+        reactions: reactions,
+        comments_count: c_u64(c, "comments"),
+        created_at: c_str(c, "created_at"),
+        updated_at: c_str(c, "updated_at"),
+        html_url: c_str(c, "html_url"),
+        repo_full_name: repo_full_name.clone(),
+        is_pr: c_has_field(c, "pull_request"),
+    }
+}
+
+/// Normalizes a GitHub commit JSON object into `CommitSummaryModel`.
+pub fn parse_commit_summary_blood(raw_json: str) -> CommitSummaryModel {
+    let bytes = std.bytes.of_str(raw_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+
+    let sha = c_str(c, "sha")
+    let short_sha = if sha.len() > 7 { sha[0..7].clone() } else { sha.clone() }
+
+    let full_msg = match c_field(c, "commit") {
+        .Some(cc) => c_str(cc, "message")
+        .None => ""
+    }
+    let lines = full_msg.lines()
+    let message = if lines.get_view(0) is .Some(l0) { l0.to_owned() } else { "" }
+    let body_lines: Vec<str> = []
+    if lines.len() > 1 {
+        for i in 1..lines.len() {
+            if lines.get_view(i) is .Some(li) {
+                body_lines.push(li.to_owned())
+            }
+        }
+    }
+    let body = std.text.join(body_lines, "\n").trim()
+
+    let author_name = match c_field(c, "commit") {
+        .Some(cc) => match c_field(cc, "author") {
+            .Some(ac) => c_str(ac, "name")
+            .None => ""
+        }
+        .None => ""
+    }
+    let date = match c_field(c, "commit") {
+        .Some(cc) => match c_field(cc, "author") {
+            .Some(ac) => c_str(ac, "date")
+            .None => ""
+        }
+        .None => ""
+    }
+    let author_login = match c_field(c, "author") {
+        .Some(ac) => c_str(ac, "login")
+        .None => ""
+    }
+    let author_avatar = match c_field(c, "author") {
+        .Some(ac) => c_str(ac, "avatar_url")
+        .None => ""
+    }
+
+    CommitSummaryModel {
+        sha: sha,
+        short_sha: short_sha,
+        message: message,
+        body: body,
+        author_name: if author_name.is_empty() { author_login.clone() } else { author_name },
+        author_login: author_login,
+        author_avatar: author_avatar,
+        date: date,
+        html_url: c_str(c, "html_url"),
+    }
+}
+
+/// Formats a human-readable GitHub user activity event summary.
+pub fn format_user_event_summary_blood(kind: str, payload_json: str) -> str {
+    let bytes = std.bytes.of_str(payload_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+
+    match kind {
+        "PushEvent" => {
+            let count: u64 = 0
+            if c_field(c, "commits") is .Some(cc) {
+                let cur = cc
+                loop {
+                    let next_opt = (try cur.next_elem()).ok() ?? .None
+                    if next_opt.is_none() { break }
+                    count += 1
+                }
+            }
+            let raw_ref = c_str(c, "ref")
+            let branch = if raw_ref.starts_with("refs/heads/") {
+                raw_ref[11..raw_ref.len()].clone()
+            } else {
+                raw_ref
+            }
+            if count > 0 {
+                "Pushed $count commit(s) to $branch"
+            } else {
+                "Pushed updates to $branch"
+            }
+        }
+        "PullRequestEvent" => {
+            let action = c_str(c, "action")
+            let num: u64 = match c_field(c, "pull_request") {
+                .Some(prc) => c_u64(prc, "number")
+                .None => 0
+            }
+            let title = match c_field(c, "pull_request") {
+                .Some(prc) => c_str(prc, "title")
+                .None => ""
+            }
+            "$action PR #$num: $title"
+        }
+        "IssuesEvent" => {
+            let action = c_str(c, "action")
+            let num: u64 = match c_field(c, "issue") {
+                .Some(ic) => c_u64(ic, "number")
+                .None => 0
+            }
+            let title = match c_field(c, "issue") {
+                .Some(ic) => c_str(ic, "title")
+                .None => ""
+            }
+            "$action issue #$num: $title"
+        }
+        "IssueCommentEvent" => {
+            let num: u64 = match c_field(c, "issue") {
+                .Some(ic) => c_u64(ic, "number")
+                .None => 0
+            }
+            "Commented on #$num"
+        }
+        "WatchEvent" => "Starred repository"
+        "ForkEvent" => "Forked repository"
+        "CreateEvent" => {
+            let ref_type = c_str(c, "ref_type")
+            let ref_name = c_str(c, "ref")
+            "Created $ref_type $ref_name".trim()
+        }
+        "ReleaseEvent" => {
+            let tag = match c_field(c, "release") {
+                .Some(rc) => c_str(rc, "tag_name")
+                .None => ""
+            }
+            "Published release $tag"
+        }
+        _ => {
+            if kind.ends_with("Event") && kind.len() > 5 {
+                kind[0..(kind.len() - 5)].clone()
+            } else {
+                kind
+            }
+        }
+    }
+}
+
+/// Normalizes a GitHub Release JSON object into `ReleaseItemModel`.
+pub fn parse_release_item_blood(raw_json: str) -> ReleaseItemModel {
+    let bytes = std.bytes.of_str(raw_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+
+    let tag_name = c_str(c, "tag_name")
+    let raw_name = c_str(c, "name")
+    let assets: Vec<ReleaseAssetModel> = []
+    if c_field(c, "assets") is .Some(ac) {
+        let cur = ac
+        loop {
+            let next_opt = (try cur.next_elem()).ok() ?? .None
+            let .Some(el) = next_opt else { break }
+            assets.push(ReleaseAssetModel {
+                name: c_str(el, "name"),
+                size: c_u64(el, "size"),
+                download_count: c_u64(el, "download_count"),
+                browser_download_url: c_str(el, "browser_download_url"),
+            })
+        }
+    }
+
+    ReleaseItemModel {
+        id: c_u64(c, "id"),
+        tag_name: tag_name.clone(),
+        name: if raw_name.is_empty() { tag_name } else { raw_name },
+        body: c_str(c, "body"),
+        draft: c_bool(c, "draft"),
+        prerelease: c_bool(c, "prerelease"),
+        published_at: c_str(c, "published_at"),
+        html_url: c_str(c, "html_url"),
+        upload_url: c_str(c, "upload_url"),
+        assets: assets,
+    }
+}
+
+/// Normalizes a GitHub Notification JSON object with 5-bucket Blood triage priority.
+pub fn parse_notification_blood(raw_json: str) -> NotificationItemModel {
+    let bytes = std.bytes.of_str(raw_json)
+    let c = std.json.Cursor.new(bytes.view_of())
+
+    let reason = c_str(c, "reason")
+    let title = match c_field(c, "subject") {
+        .Some(sc) => c_str(sc, "title")
+        .None => ""
+    }
+    let subject_type = match c_field(c, "subject") {
+        .Some(sc) => c_str(sc, "type")
+        .None => ""
+    }
+    let subject_url = match c_field(c, "subject") {
+        .Some(sc) => c_str(sc, "url")
+        .None => ""
+    }
+    let subject_number: Option<u64> = {
+        let parts = subject_url.split("/")
+        if parts.len() > 0 {
+            if parts.get_view(parts.len() - 1) is .Some(last_v) {
+                (try std.num.parse_u64(last_v.to_owned())).ok()
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+    }
+    let repo_full_name = match c_field(c, "repository") {
+        .Some(rc) => c_str(rc, "full_name")
+        .None => ""
+    }
+    let triage = classify_notification_blood(reason, title, subject_type)
+
+    NotificationItemModel {
+        id: c_str(c, "id"),
+        unread: c_bool(c, "unread"),
+        reason: reason,
+        updated_at: c_str(c, "updated_at"),
+        subject_title: title,
+        subject_type: subject_type,
+        subject_number: subject_number,
+        repo_full_name: repo_full_name,
+        bucket: triage.bucket,
+        priority: triage.priority,
+    }
+}
+
+/// Maps security alert severities to sort rank (0 = most severe).
+pub fn severity_rank_blood(severity: str) -> u64 {
+    match std.text.ascii_lower_str(severity) {
+        "critical" => 0
+        "high" | "error" => 1
+        "medium" | "warning" => 2
+        "low" => 3
+        _ => 4
+    }
+}
+
+/// Summarizes GitHub security endpoint availability errors into friendly labels.
+pub fn summarize_security_status_blood(err: str) -> str {
+    let lower = std.text.ascii_lower_str(err)
+    if lower.contains("403") || lower.contains("not enabled") || lower.contains("disabled") {
+        "disabled or missing scope"
+    } else if lower.contains("404") {
+        "not enabled"
+    } else {
+        let cap = if err.len() > 80 { err.floor_char_boundary(80) } else { err.len() }
+        let clipped = err[0..cap].clone()
+        "unavailable: $clipped"
+    }
+}
+
+/// Normalizes a Dependabot alerts JSON array.
+pub fn parse_dependabot_alerts_blood(raw_json: str) -> Vec<SecurityAlertItemModel> {
+    let out: Vec<SecurityAlertItemModel> = []
+    let bytes = std.bytes.of_str(raw_json)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    loop {
+        let next_opt = (try cur.next_elem()).ok() ?? .None
+        let .Some(item) = next_opt else { break }
+
+        let pkg = match c_field(item, "dependency") {
+            .Some(dc) => match c_field(dc, "package") {
+                .Some(pc) => {
+                    let n = c_str(pc, "name")
+                    if n.is_empty() { "dependency" } else { n }
+                }
+                .None => "dependency"
+            }
+            .None => "dependency"
+        }
+        let eco = match c_field(item, "dependency") {
+            .Some(dc) => match c_field(dc, "package") {
+                .Some(pc) => c_str(pc, "ecosystem")
+                .None => ""
+            }
+            .None => ""
+        }
+        let manifest = match c_field(item, "dependency") {
+            .Some(dc) => c_str(dc, "manifest_path")
+            .None => ""
+        }
+        let summary = match c_field(item, "security_advisory") {
+            .Some(sc) => {
+                let s = c_str(sc, "summary")
+                if s.is_empty() { "Dependabot security alert" } else { s }
+            }
+            .None => "Dependabot security alert"
+        }
+        let vuln_sev = match c_field(item, "security_vulnerability") {
+            .Some(vc) => c_str(vc, "severity")
+            .None => ""
+        }
+        let adv_sev = match c_field(item, "security_advisory") {
+            .Some(sc) => c_str(sc, "severity")
+            .None => ""
+        }
+        let severity = if !vuln_sev.is_empty() {
+            std.text.ascii_lower_str(vuln_sev)
+        } else if !adv_sev.is_empty() {
+            std.text.ascii_lower_str(adv_sev)
+        } else {
+            "medium"
+        }
+        let detail = if eco.is_empty() {
+            "$pkg — $summary"
+        } else {
+            "$pkg ($eco) — $summary"
+        }
+
+        out.push(SecurityAlertItemModel {
+            source: "dependabot",
+            number: c_u64(item, "number"),
+            state: c_str(item, "state"),
+            severity: severity,
+            title: summary,
+            detail: detail,
+            location: manifest,
+            html_url: c_str(item, "html_url"),
+            created_at: c_str(item, "created_at"),
+            dismissed_reason: c_opt_str(item, "dismissed_reason"),
+        })
+    }
+    out
+}
+
+/// Normalizes a Secret Scanning alerts JSON array.
+pub fn parse_secret_scanning_alerts_blood(raw_json: str) -> Vec<SecurityAlertItemModel> {
+    let out: Vec<SecurityAlertItemModel> = []
+    let bytes = std.bytes.of_str(raw_json)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    loop {
+        let next_opt = (try cur.next_elem()).ok() ?? .None
+        let .Some(item) = next_opt else { break }
+
+        let label = c_str(item, "secret_type_display_name")
+        let secret_type = c_str(item, "secret_type")
+        let title = if !label.is_empty() {
+            label
+        } else if !secret_type.is_empty() {
+            secret_type
+        } else {
+            "Exposed secret detected"
+        }
+        let validity = c_str(item, "validity")
+        let detail = if validity.is_empty() {
+            "Secret scanning detected a potential credential leak"
+        } else {
+            "Validity: $validity"
+        }
+
+        out.push(SecurityAlertItemModel {
+            source: "secret_scanning",
+            number: c_u64(item, "number"),
+            state: c_str(item, "state"),
+            severity: "critical",
+            title: title,
+            detail: detail,
+            location: c_str(item, "locations_url"),
+            html_url: c_str(item, "html_url"),
+            created_at: c_str(item, "created_at"),
+            dismissed_reason: c_opt_str(item, "resolution"),
+        })
+    }
+    out
+}
+
+/// Normalizes a Code Scanning alerts JSON array.
+pub fn parse_code_scanning_alerts_blood(raw_json: str) -> Vec<SecurityAlertItemModel> {
+    let out: Vec<SecurityAlertItemModel> = []
+    let bytes = std.bytes.of_str(raw_json)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    loop {
+        let next_opt = (try cur.next_elem()).ok() ?? .None
+        let .Some(item) = next_opt else { break }
+
+        let rule_desc = match c_field(item, "rule") {
+            .Some(rc) => {
+                let d = c_str(rc, "description")
+                if !d.is_empty() {
+                    d
+                } else {
+                    let n = c_str(rc, "name")
+                    if !n.is_empty() { n } else { "Code scanning finding" }
+                }
+            }
+            .None => "Code scanning finding"
+        }
+        let tool = match c_field(item, "tool") {
+            .Some(tc) => {
+                let n = c_str(tc, "name")
+                if n.is_empty() { "CodeQL" } else { n }
+            }
+            .None => "CodeQL"
+        }
+        let severity = match c_field(item, "rule") {
+            .Some(rc) => {
+                let s1 = c_str(rc, "security_severity_level")
+                if !s1.is_empty() {
+                    std.text.ascii_lower_str(s1)
+                } else {
+                    let s2 = c_str(rc, "severity")
+                    if !s2.is_empty() { std.text.ascii_lower_str(s2) } else { "warning" }
+                }
+            }
+            .None => "warning"
+        }
+        let loc_path = match c_field(item, "most_recent_instance") {
+            .Some(mc) => match c_field(mc, "location") {
+                .Some(lc) => c_str(lc, "path")
+                .None => ""
+            }
+            .None => ""
+        }
+        let loc_line: Option<u64> = match c_field(item, "most_recent_instance") {
+            .Some(mc) => match c_field(mc, "location") {
+                .Some(lc) => c_opt_u64(lc, "start_line")
+                .None => .None
+            }
+            .None => .None
+        }
+        let location = if !loc_path.is_empty() {
+            if loc_line is .Some(ln) { "$loc_path:$ln" } else { loc_path }
+        } else {
+            ""
+        }
+        let msg = match c_field(item, "most_recent_instance") {
+            .Some(mc) => match c_field(mc, "message") {
+                .Some(msgc) => {
+                    let t = c_str(msgc, "text")
+                    if t.is_empty() { rule_desc.clone() } else { t }
+                }
+                .None => rule_desc.clone()
+            }
+            .None => rule_desc.clone()
+        }
+
+        out.push(SecurityAlertItemModel {
+            source: "code_scanning",
+            number: c_u64(item, "number"),
+            state: c_str(item, "state"),
+            severity: severity,
+            title: rule_desc,
+            detail: "[$tool] $msg",
+            location: location,
+            html_url: c_str(item, "html_url"),
+            created_at: c_str(item, "created_at"),
+            dismissed_reason: c_opt_str(item, "dismissed_reason"),
+        })
+    }
+    out
+}
+
+priv fn is_valid_topic_slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 50 {
+        return false
+    }
+    let first = s.byte(0)
+    let first_ok = (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')
+    if !first_ok {
+        return false
+    }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Merges existing, added, and removed repository topics with deduplication and validation.
+pub fn merge_repo_topics_blood(
+    existing: Vec<str>,
+    add_topics: Vec<str>,
+    remove_topics: Vec<str>,
+) -> Vec<str> {
+    let remove_set = Set.new<str>()
+    for t in remove_topics {
+        let clean = std.text.ascii_lower_str(t.trim())
+        if !clean.is_empty() {
+            let _ = remove_set.insert(move clean)
+        }
+    }
+
+    let out: Vec<str> = []
+    let seen = Set.new<str>()
+
+    for t in existing {
+        let clean = std.text.ascii_lower_str(t.trim())
+        if !clean.is_empty() && !remove_set.contains(clean) && seen.insert(clean.clone()) {
+            out.push(clean)
+        }
+    }
+    for t in add_topics {
+        let clean = std.text.ascii_lower_str(t.trim())
+        if is_valid_topic_slug(clean) && !remove_set.contains(clean) && seen.insert(clean.clone()) {
+            out.push(clean)
+        }
+    }
+    out
+}
+
+priv fn hex_upper_nibble(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'A' + (n - 10) }
+}
+
+priv fn urlencode_simple_blood(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len() * 2)
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        let is_unreserved = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~'
+        if is_unreserved {
+            out.push_byte(b)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_upper_nibble((b >> 4) & 15))
+            out.push_byte(hex_upper_nibble(b & 15))
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+/// Builds a GitHub Release asset upload URL from the RFC 6570 template.
+pub fn build_asset_upload_url_blood(upload_url_template: str, filename: str) -> str {
+    let parts = upload_url_template.split("{")
+    let base = if parts.get_view(0) is .Some(p0) { p0.to_owned().trim() } else { upload_url_template.trim() }
+    let encoded = urlencode_simple_blood(filename)
+    "$base?name=$encoded"
+}
+
+/// Sanitizes an artifact filename to safe ASCII characters without leading/trailing dots or underscores.
+pub fn sanitize_artifact_filename_blood(name: str) -> str {
+    let cleaned = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.'
+        cleaned.push_byte(if ok { b } else { '_' })
+    }
+    let raw = (try cleaned.to_str()).ok() ?? ""
+    let start: u64 = 0
+    let end = raw.len()
+    while start < end && (raw.byte(start) == '.' || raw.byte(start) == '_') {
+        start += 1
+    }
+    while end > start && (raw.byte(end - 1) == '.' || raw.byte(end - 1) == '_') {
+        end -= 1
+    }
+    if start >= end {
+        "artifact"
+    } else {
+        raw[start..end].clone()
+    }
+}
+
+/// Parses GitHub Actions `workflow_dispatch` inputs using Blood's `pkg/yaml` 1.2.2 parser.
+pub fn parse_workflow_dispatch_inputs_blood(yaml_content: str) -> WorkflowDispatchSchemaModel {
+    let bytes = std.bytes.of_str(yaml_content)
+    let doc_res = try yaml.Doc.parse(bytes.view_of())
+    let doc = match doc_res {
+        .Ok(d) => d
+        .Err(_) => {
+            return WorkflowDispatchSchemaModel {
+                supports_dispatch: false,
+                inputs: [],
+            }
+        }
+    }
+
+    let root_opt = doc.doc_root(0)
+    let .Some(root) = root_opt else {
+        return WorkflowDispatchSchemaModel {
+            supports_dispatch: false,
+            inputs: [],
+        }
+    }
+
+    // `on:` in YAML 1.1/1.2 may be parsed as scalar key "on"
+    let on_opt = doc.get(root, "on")
+    let .Some(on_node) = on_opt else {
+        return WorkflowDispatchSchemaModel {
+            supports_dispatch: false,
+            inputs: [],
+        }
+    }
+
+    let on_kind = doc.kind(on_node)
+    if on_kind is .Scalar {
+        let s = doc.as_str(on_node) ?? ""
+        return WorkflowDispatchSchemaModel {
+            supports_dispatch: s.trim() == "workflow_dispatch",
+            inputs: [],
+        }
+    }
+    if on_kind is .Seq {
+        let found = false
+        let child_opt = doc.first_child(on_node)
+        while child_opt is .Some(cid) {
+            if (doc.as_str(cid) ?? "").trim() == "workflow_dispatch" {
+                found = true
+                break
+            }
+            child_opt = doc.next_child(on_node, cid)
+        }
+        return WorkflowDispatchSchemaModel {
+            supports_dispatch: found,
+            inputs: [],
+        }
+    }
+
+    let wd_opt = doc.get(on_node, "workflow_dispatch")
+    let .Some(wd_node) = wd_opt else {
+        return WorkflowDispatchSchemaModel {
+            supports_dispatch: false,
+            inputs: [],
+        }
+    }
+
+    let inputs: Vec<WorkflowDispatchInputModel> = []
+    if doc.kind(wd_node) is .Map {
+        if doc.get(wd_node, "inputs") is .Some(inputs_node) {
+            if doc.kind(inputs_node) is .Map {
+                let key_opt = doc.first_child(inputs_node)
+                while key_opt is .Some(kid) {
+                    let val_opt = doc.next_child(inputs_node, kid)
+                    let .Some(vid) = val_opt else { break }
+                    let name = (doc.as_str(kid) ?? "").trim()
+                    if !name.is_empty() {
+                        let desc = ""
+                        let req = false
+                        let itype = "string"
+                        let def_val = ""
+                        let opts: Vec<str> = []
+
+                        if doc.kind(vid) is .Map {
+                            if doc.get(vid, "description") is .Some(n) {
+                                desc = doc.as_str(n) ?? ""
+                            }
+                            if doc.get(vid, "required") is .Some(n) {
+                                req = doc.as_bool(n) ?? (std.text.ascii_lower_str(doc.as_str(n) ?? "") == "true")
+                            }
+                            if doc.get(vid, "type") is .Some(n) {
+                                let t = (doc.as_str(n) ?? "").trim()
+                                if !t.is_empty() {
+                                    itype = t
+                                }
+                            }
+                            if doc.get(vid, "default") is .Some(n) {
+                                def_val = doc.as_str(n) ?? ""
+                            }
+                            if doc.get(vid, "options") is .Some(opt_node) {
+                                if doc.kind(opt_node) is .Seq {
+                                    let oc = doc.first_child(opt_node)
+                                    while oc is .Some(oid) {
+                                        let ov = (doc.as_str(oid) ?? "").trim()
+                                        if !ov.is_empty() {
+                                            opts.push(ov)
+                                        }
+                                        oc = doc.next_child(opt_node, oid)
+                                    }
+                                }
+                            }
+                        }
+
+                        inputs.push(WorkflowDispatchInputModel {
+                            name: name,
+                            description: desc,
+                            required: req,
+                            input_type: itype,
+                            default_value: def_val,
+                            options: opts,
+                        })
+                    }
+                    key_opt = doc.next_child(inputs_node, vid)
+                }
+            }
+        }
+    }
+
+    WorkflowDispatchSchemaModel {
+        supports_dispatch: true,
+        inputs: inputs,
+    }
+}
