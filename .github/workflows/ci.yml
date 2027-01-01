@@ -28,6 +28,7 @@ jobs:
       - name: Syntax-check Chrome Clipper MV3 scripts
         run: |
           node --check extension/lib/github.js
+          node --check extension/lib/wasm.js
           node --check extension/background.js
           node --check extension/content.js
           node --check extension/options.js
@@ -52,6 +53,14 @@ jobs:
           blood build githelm_engine --emit cdylib --emit-header githelm-engine.h -o githelm-engine.so
           blood build githelm_engine.main -o githelm-engine
           ./githelm-engine health
+          ./githelm-engine tui --snapshot
+      - name: Check, lint, test & build pure-Blood WebAssembly core
+        working-directory: engine-wasm
+        run: |
+          blood check
+          blood lint
+          blood test
+          blood build githelm_wasm --target wasm32-unknown-unknown --emit cdylib -o githelm_core.wasm
 
   tauri-rust:
     name: Tauri v2 Rust Backend (Windows)

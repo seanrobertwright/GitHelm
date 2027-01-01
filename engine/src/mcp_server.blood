@@ -1,0 +1,265 @@
+namespace githelm_engine
+
+@derive(std.Json)
+struct McpServerInfo {
+    name: str
+    version: str
+}
+
+@derive(std.Json)
+struct McpToolsCap {
+    listChanged: bool = false
+}
+
+@derive(std.Json)
+struct McpCapabilities {
+    tools: McpToolsCap
+}
+
+@derive(std.Json)
+struct McpInitResult {
+    protocolVersion: str
+    capabilities: McpCapabilities
+    serverInfo: McpServerInfo
+}
+
+@derive(std.Json)
+struct McpToolSchema {
+    r#type: str = "object"
+}
+
+@derive(std.Json)
+struct McpToolDef {
+    name: str
+    description: str
+    inputSchema: McpToolSchema
+}
+
+@derive(std.Json)
+struct McpToolsListResult {
+    tools: Vec<McpToolDef>
+}
+
+@derive(std.Json)
+struct McpTextContent {
+    r#type: str = "text"
+    text: str
+}
+
+@derive(std.Json)
+struct McpToolCallResult {
+    content: Vec<McpTextContent>
+    isError: bool = false
+}
+
+priv fn mcp_tool_catalog() -> Vec<McpToolDef> {
+    [
+        McpToolDef {
+            name: "githelm_workspace_status",
+            description: "Hydrate local Git repository status across workspace roots (branch, ahead/behind, changed files).",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_symbol_search",
+            description: "Cross-repo #symbol search across Blood, Rust, TypeScript, JS, Python, and Go files.",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_code_grep",
+            description: ".gitignore-aware local code grep across workspace roots.",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_ci_excerpt",
+            description: "Strip ANSI codes and extract the failing excerpt from a raw GitHub Actions CI log.",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_gitit_bookmarks",
+            description: "Read cached Git-It repository bookmarks from GitHelm's Blood SQLite store.",
+            inputSchema: McpToolSchema {},
+        },
+    ]
+}
+
+priv fn mcp_call_tool(
+    name: str,
+    args_json: str,
+) -> McpToolCallResult needs { std.sys.Fs, std.sys.Process } {
+    let text_res: Result<str, str> = match name {
+        "githelm_workspace_status" => {
+            match try std.json.decode<ScanRequest>(args_json) {
+                .Ok(req) => .Ok(std.json.encode(hydrate_workspace_repos_blood(req.roots)))
+                .Err(_) => .Err("expected {\"roots\": [\"...\"]}")
+            }
+        }
+        "githelm_symbol_search" => {
+            match try std.json.decode<SymbolQuery>(args_json) {
+                .Ok(req) => .Ok(std.json.encode(run_symbol_search(req)))
+                .Err(_) => .Err("expected {\"query\": \"...\", \"roots\": [\"...\"]}")
+            }
+        }
+        "githelm_code_grep" => {
+            match try std.json.decode<CodeGrepQuery>(args_json) {
+                .Ok(req) => .Ok(std.json.encode(run_code_grep(req)))
+                .Err(_) => .Err("expected {\"query\": \"...\", \"roots\": [\"...\"]}")
+            }
+        }
+        "githelm_ci_excerpt" => {
+            match try std.json.decode<CiLogQuery>(args_json) {
+                .Ok(req) => .Ok(std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_bytes, req.max_lines)))
+                .Err(_) => .Err("expected {\"raw_log\": \"...\"}")
+            }
+        }
+        "githelm_gitit_bookmarks" => {
+            let bytes = std.bytes.of_str(args_json)
+            let c = std.json.Cursor.new(bytes.view_of())
+            let db_path = c_str(c, "db_path")
+            if db_path.is_empty() {
+                .Err("expected {\"db_path\": \".../githelm.db\"}")
+            } else {
+                let got = store_get_blood(StoreGetRequest {
+                    db_path: db_path,
+                    session_id: 0,
+                    key: "git_it_hits",
+                })
+                if got.found {
+                    .Ok(got.value_json)
+                } else {
+                    .Ok("{\"version\":1,\"hits\":[]}")
+                }
+            }
+        }
+        _ => .Err("unknown MCP tool '$name'")
+    }
+
+    match text_res {
+        .Ok(txt) => McpToolCallResult {
+            content: [McpTextContent { text: txt }],
+            isError: false,
+        }
+        .Err(err) => McpToolCallResult {
+            content: [McpTextContent { text: err }],
+            isError: true,
+        }
+    }
+}
+
+/// Processes a single JSON-RPC 2.0 MCP message line and returns an optional response line.
+pub fn handle_mcp_message_blood(
+    raw_line: str,
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let trimmed = raw_line.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+
+    let bytes = std.bytes.of_str(trimmed)
+    let out = std.bytes.Bytes.with_capacity(4096)
+
+    let req_view = match try jsonrpc.parse_request_view(bytes.view_of()) {
+        .Ok(rv) => rv
+        .Err(_) => {
+            jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.parse_error(), mut out)
+            return (try out.to_str()).ok()
+        }
+    }
+
+    // Notifications (no id) require no response.
+    let .Some(idv) = req_view.id else {
+        return .None
+    }
+    let resp_id = (try idv.to_id()).ok() ?? jsonrpc.Id.Null
+    let method = (try req_view.method_str()).ok() ?? ""
+
+    let result_json: Option<str> = match method {
+        "initialize" => .Some(std.json.encode(McpInitResult {
+            protocolVersion: "2024-11-05",
+            capabilities: McpCapabilities { tools: McpToolsCap {} },
+            serverInfo: McpServerInfo { name: "githelm-engine", version: ENGINE_VERSION },
+        }))
+        "ping" => .Some("{}")
+        "tools/list" => .Some(std.json.encode(McpToolsListResult { tools: mcp_tool_catalog() }))
+        "tools/call" => {
+            let p_str = if req_view.has_params {
+                (try std.text.from_utf8_slice(req_view.params_raw)).ok() ?? "{}"
+            } else {
+                "{}"
+            }
+            let p_bytes = std.bytes.of_str(p_str)
+            let c = std.json.Cursor.new(p_bytes.view_of())
+            let tool_name = c_str(c, "name")
+            let args_raw = match (try c.opt_field("arguments")).ok() {
+                .Some(opt_ac) => match opt_ac {
+                    .Some(ac) => match (try ac.raw()).ok() {
+                        .Some(rb) => (try std.text.from_utf8_slice(rb)).ok() ?? "{}"
+                        .None => "{}"
+                    }
+                    .None => "{}"
+                }
+                .None => "{}"
+            }
+            .Some(std.json.encode(mcp_call_tool(tool_name, args_raw)))
+        }
+        _ => .None
+    }
+
+    match result_json {
+        .Some(rj) => {
+            let enc_res = try jsonrpc.encode_result_raw_into(resp_id, rj, mut out)
+            if enc_res.is_err() {
+                out.clear()
+                jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.internal_error("mcp encode error"), mut out)
+            }
+        }
+        .None => {
+            jsonrpc.encode_error_into(resp_id, jsonrpc.RpcError.method_not_found_name(method), mut out)
+        }
+    }
+
+    (try out.to_str()).ok()
+}
+
+/// Runs the native stdio MCP server loop (`githelm-engine mcp`).
+pub fn run_mcp_stdio_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let pending = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.bytes.Bytes.with_capacity(4096)
+
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 {
+            break
+        }
+        pending.push_bytes(chunk.view_of())
+
+        loop {
+            let view = pending.view_of()
+            let nl_pos: Option<u64> = for i in 0..view.len() {
+                if view[i] == '\n' {
+                    break .Some(i)
+                }
+            } else {
+                .None
+            }
+            let .Some(pos) = nl_pos else { break }
+
+            let line_bytes = std.bytes.Bytes.with_capacity(pos)
+            for j in 0..pos {
+                line_bytes.push_byte(view[j])
+            }
+            let rest = std.bytes.Bytes.with_capacity(view.len() - pos - 1)
+            for k in (pos + 1)..view.len() {
+                rest.push_byte(view[k])
+            }
+            pending = rest
+
+            if (try line_bytes.to_str()).ok() is .Some(line) {
+                if handle_mcp_message_blood(line) is .Some(resp) {
+                    std.sys.Stdio.write_out("$resp\n")?
+                }
+            }
+        }
+    }
+    0
+}

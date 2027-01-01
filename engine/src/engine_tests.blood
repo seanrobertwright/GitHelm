@@ -569,3 +569,79 @@ test "phase 5 jsonrpc dispatch, zip inspect, header parsing, ai detection and au
         assert providers[3].available
     }
 }
+
+test "phase 6 mcp stdio server, zero-C tui frame, and deduplicated notification poller" {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
+        // 1. MCP initialize + tools/list + tools/call
+        let init_resp = handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}") ?? ""
+        assert init_resp.contains("\"protocolVersion\":\"2024-11-05\"")
+        assert init_resp.contains("githelm-engine")
+
+        let list_resp = handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") ?? ""
+        assert list_resp.contains("githelm_workspace_status")
+        assert list_resp.contains("githelm_symbol_search")
+        assert list_resp.contains("githelm_ci_excerpt")
+
+        let call_resp = handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"githelm_ci_excerpt\",\"arguments\":{\"raw_log\":\"ok\\nerror: boom\\n\",\"max_bytes\":4096,\"max_lines\":10}}}") ?? ""
+        assert call_resp.contains("error: boom")
+
+        // Notification has no id -> no response
+        assert handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .None
+
+        // 2. Zero-C TUI frame render
+        let frame = render_tui_frame_blood(4, [], "")
+        assert frame.contains("GitHelm Terminal Cockpit")
+        assert frame.contains("Engine:")
+
+        // 3. Background notification deduplication (first seed emits 0, second emits only new human notifs)
+        let tmp = std.r#test.TempDir.with_prefix("githelm_p6_") catch { std.sys.IoError { .. } => { assert false; return } }
+        let db_path = std.path.join(tmp.path(), "githelm.db")
+        let n1 = NotificationItemModel {
+            id: "n1",
+            unread: true,
+            reason: "review_requested",
+            updated_at: "2027-01-01T16:00:00Z",
+            subject_title: "Review Phase 6",
+            subject_type: "PullRequest",
+            subject_number: .Some(34),
+            repo_full_name: "sean/GitHelm",
+            bucket: "review_requested",
+            priority: 100,
+        }
+        let n_bot = NotificationItemModel {
+            id: "n2",
+            unread: true,
+            reason: "subscribed",
+            updated_at: "2027-01-01T16:01:00Z",
+            subject_title: "Bump lodash from 4.17.20 to 4.17.21",
+            subject_type: "PullRequest",
+            subject_number: .Some(35),
+            repo_full_name: "sean/GitHelm",
+            bucket: "bot",
+            priority: 20,
+        }
+        let n3 = NotificationItemModel {
+            id: "n3",
+            unread: true,
+            reason: "mention",
+            updated_at: "2027-01-01T16:02:00Z",
+            subject_title: "@sean check this",
+            subject_type: "Issue",
+            subject_number: .Some(36),
+            repo_full_name: "sean/GitHelm",
+            bucket: "mention",
+            priority: 90,
+        }
+
+        let (toasts1, seen1) = dedupe_notifications_blood(db_path.clone(), [n1.clone()], true)
+        assert toasts1.is_empty()
+        assert seen1 == 1
+
+        let (toasts2, seen2) = dedupe_notifications_blood(db_path.clone(), [n1, n_bot, n3], true)
+        assert toasts2.len() == 1
+        assert toasts2[0].id == "n3"
+        assert seen2 == 3
+
+        tmp.close_quiet()
+    }
+}

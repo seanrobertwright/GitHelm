@@ -1,0 +1,161 @@
+namespace githelm_engine
+
+/// One deduplicated human-priority notification toast event emitted by Blood's background poller.
+@derive(std.Json, Eq, Show)
+pub struct NotifToastEvent {
+    pub id: str
+    pub title: str
+    pub body: str
+    pub repo_full_name: str
+    pub reason: str
+    pub bucket: str
+    pub priority: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NotifPollTickRequest {
+    pub db_path: str
+    pub token: str
+    pub desktop_notifications: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NotifPollTickResponse {
+    pub ok: bool
+    pub engine: str
+    pub notifications: Vec<NotificationItemModel> = []
+    pub toasts: Vec<NotifToastEvent> = []
+    pub seen_count: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NotifDedupeRequest {
+    pub db_path: str
+    pub notifications: Vec<NotificationItemModel>
+    pub desktop_notifications: bool = true
+}
+
+/// Deduplicates human-priority unread notifications against SQLite `seen_notif_ids` and emits only new toasts.
+pub fn dedupe_notifications_blood(
+    db_path: str,
+    notifications: Vec<NotificationItemModel>,
+    desktop_notifications: bool,
+) -> (Vec<NotifToastEvent>, u64) needs { std.sys.Fs } {
+    let seen = Set.new<str>()
+    let existing_list: Vec<str> = []
+
+    if !db_path.is_empty() {
+        let meta = store_meta_get_blood(StoreMetaGetRequest {
+            db_path: db_path.clone(),
+            session_id: 0,
+            key: "seen_notif_ids",
+        })
+        if meta.found {
+            if (try std.json.decode<Vec<str>>(meta.value_json)).ok() is .Some(ids) {
+                for id in ids {
+                    if seen.insert(id.clone()) {
+                        existing_list.push(id.clone())
+                    }
+                }
+            }
+        }
+    }
+
+    let is_first_seed = existing_list.is_empty()
+    let toasts: Vec<NotifToastEvent> = []
+
+    for item in notifications {
+        let is_new = seen.insert(item.id.clone())
+        if is_new {
+            existing_list.push(item.id.clone())
+            if !is_first_seed && desktop_notifications && item.unread && item.bucket != "bot" {
+                toasts.push(NotifToastEvent {
+                    id: item.id.clone(),
+                    title: "GitHelm · ${item.repo_full_name}",
+                    body: "${item.subject_title} (${item.reason})",
+                    repo_full_name: item.repo_full_name.clone(),
+                    reason: item.reason.clone(),
+                    bucket: item.bucket.clone(),
+                    priority: item.priority,
+                })
+            }
+        }
+    }
+
+    // Cap stored seen IDs to the most recent 500 to keep SQLite compact
+    let trimmed_list: Vec<str> = if existing_list.len() > 500 {
+        let start = existing_list.len() - 500
+        let sl: Vec<str> = []
+        for i in start..existing_list.len() {
+            sl.push(existing_list[i].clone())
+        }
+        sl
+    } else {
+        existing_list
+    }
+
+    if !db_path.is_empty() {
+        let _ = store_meta_put_blood(StoreMetaPutRequest {
+            db_path: db_path.clone(),
+            session_id: 0,
+            key: "seen_notif_ids",
+            value_json: std.json.encode(trimmed_list),
+            updated_at: "",
+        })
+    }
+
+    (toasts, trimmed_list.len())
+}
+
+/// Polls GitHub unread notifications using Blood's `pkg/schedule` retry budget and emits deduplicated human toasts.
+pub fn notif_poll_tick_blood(req: NotifPollTickRequest) -> NotifPollTickResponse needs { std.sys.Fs, NativeHttp } {
+    if req.token.trim().is_empty() {
+        return NotifPollTickResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "not signed in",
+        }
+    }
+
+    let budget = schedule.RetryBudget.new(2, 1)
+    let res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/notifications?all=false&per_page=30",
+        token: .Some(req.token.clone()),
+    })
+    if res.ok {
+        let _ = budget.record_success()
+    }
+    budget.close()
+
+    if !res.ok {
+        return NotifPollTickResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: if res.status == 0 { res.error } else { "HTTP ${res.status}" },
+        }
+    }
+
+    let items: Vec<NotificationItemModel> = []
+    let bytes = std.bytes.of_str(res.body)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    loop {
+        let next_opt = (try cur.next_elem()).ok() ?? Option.None
+        let .Some(el) = next_opt else { break }
+        if (try el.raw()).ok() is .Some(raw_bytes) {
+            if (try std.text.from_utf8_slice(raw_bytes)).ok() is .Some(raw_obj) {
+                items.push(parse_notification_blood(raw_obj))
+            }
+        }
+    }
+
+    let (toasts, seen_count) = dedupe_notifications_blood(req.db_path, items.clone(), req.desktop_notifications)
+    NotifPollTickResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        notifications: items,
+        toasts: toasts,
+        seen_count: seen_count,
+    }
+}

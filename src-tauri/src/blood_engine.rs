@@ -2,9 +2,9 @@ use crate::models::{
     Account, AiProviderStatus, BatchRepoOpResult, DeviceFlowStart, DiffStatsReport, GitItDocument,
     GitItHit, LocalCodeSearchHit, LocalCodeSearchResponse, LocalCommitItem, LocalDiffHunk,
     LocalFileChange, LocalRebaseCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
-    LocalSymbolHit, LocalSymbolSearchResponse, LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
-    ReleaseItem, SearchCandidate, SearchHit, SearchResponse, SecurityAlertItem, WikiPage,
-    WorkflowDispatchSchema,
+    LocalSymbolHit, LocalSymbolSearchResponse, LocalTagItem, LocalWorktreeItem, NotificationItem,
+    RebasePlanEntry, ReleaseItem, SearchCandidate, SearchHit, SearchResponse, SecurityAlertItem,
+    WikiPage, WorkflowDispatchSchema,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -2225,5 +2225,45 @@ pub async fn run_plain_english_ai_with_blood(
         Some(Ok((parsed.answer, parsed.provider)))
     } else {
         Some(Err(parsed.error))
+    }
+}
+
+// ==================== Phase 6: Blood Background Notification Poller & MCP ====================
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BloodNotifToastEvent {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub repo_full_name: String,
+    pub reason: String,
+    pub bucket: String,
+    pub priority: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodNotifPollResponse {
+    pub ok: bool,
+    pub notifications: Vec<NotificationItem>,
+    pub toasts: Vec<BloodNotifToastEvent>,
+}
+
+pub async fn notif_poll_tick_with_blood(
+    db_path: &str,
+    token: &str,
+    desktop_notifications: bool,
+) -> Option<(Vec<NotificationItem>, Vec<BloodNotifToastEvent>)> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "token": token,
+        "desktop_notifications": desktop_notifications,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("notif-poll-tick", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodNotifPollResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some((parsed.notifications, parsed.toasts))
+    } else {
+        None
     }
 }

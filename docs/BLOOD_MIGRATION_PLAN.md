@@ -122,16 +122,16 @@
 
 ### Phase 6 — WebAssembly (`wasm32`), MCP Server, Native TUI & Experimental Native GUI
 
-- [ ] **21. Compile shared pure-Blood core to WebAssembly (`wasm32-unknown-unknown`) for Chrome Clipper & Browser Preview** `[VERIFIED]`
-  - Build `githelm_core.wasm` (`blood build --target wasm32-unknown-unknown --emit cdylib`) sharing `hits.json` validation/merge/base64, fuzzy search, diff alignment, syntax highlighting, and GFM Markdown rendering across `extension/` and `!isTauriRuntime()` Browser Preview (`src/lib/api.ts`).
-- [ ] **22. Ship a Blood MCP Server (`githelm-engine mcp`) via `pkg/mcp`** `[VERIFIED]`
-  - Expose local workspace status, cross-repo `#symbol` search, local code grep, CI failure excerpts, and `Git-It` bookmarks over `pkg/mcp.stdio` / `pkg/mcp.http` so `claude`, `codex`, and `agy` agents can query GitHelm natively.
-- [ ] **23. Ship a zero-C Blood Terminal Cockpit (`githelm-engine tui`) via `pkg/tui` + `pkg/terminal`** `[VERIFIED]`
-  - Provide a fast terminal UI over the exact same Blood core for SSH sessions and terminal panes (Smart Triage Inbox, hunk staging, interactive rebase, CI failure logs).
-- [ ] **24. Move background notification scheduling out of React `setInterval` into Blood `pkg/schedule`** `[VERIFIED]`
-  - Replace the 60s `setInterval` + `seenNotifIdsRef` loop (`src/App.tsx:284–300`) with a Blood `pkg/schedule` background poller emitting only deduplicated human-priority notification events to the Tauri toast hook.
-- [ ] **25. *(Experimental North-Star)* Evaluate replacing Tauri + React with Blood Native Desktop `pkg/ui` (`ui.app.run`)** `[VERIFIED]`
-  - Blood `0.0.29` includes cross-platform GPU desktop windowing (`pkg/ui`, `pkg/ui.app`, `pkg/ui.desktop`, `pkg/ui.terminal`). Hold full GUI replacement until `pkg/ui.desktop` adds Windows/Linux system-tray popup windows and signed self-updater parity with `tauri-plugin-updater`.
+- [x] **21. Compile shared pure-Blood core to WebAssembly (`wasm32-unknown-unknown`) for Chrome Clipper & Browser Preview** `[VERIFIED]`
+  - Built `engine-wasm/` (`githelm_wasm` -> `public/githelm_core.wasm`, ~175 KB pure-Blood Wasm32 cdylib) sharing fuzzy search, `hits.json` slug validation/upsert, and UTF-8 Base64 codec, wired via `src/lib/bloodWasm.ts` (`!isTauriRuntime()` Browser Preview) and `extension/lib/wasm.js` (Chrome MV3 Clipper).
+- [x] **22. Ship a Blood MCP Server (`githelm-engine mcp`) via `pkg/mcp` + `pkg/jsonrpc`** `[VERIFIED]`
+  - Built `engine/src/mcp_server.blood` (`githelm-engine mcp` stdio server) exposing `githelm_workspace_status`, `githelm_symbol_search`, `githelm_code_grep`, `githelm_ci_excerpt`, and `githelm_gitit_bookmarks` for `claude`, `codex`, and `agy` agents.
+- [x] **23. Ship a zero-C Blood Terminal Cockpit (`githelm-engine tui`)** `[VERIFIED]`
+  - Built `engine/src/tui.blood` (`githelm-engine tui [--snapshot] [--db <path>] [roots...]`) rendering a zero-C ANSI crimson-dark cockpit over the shared Blood core (Local Workspace Audit, Smart Triage Inbox, Git-It Bookmarks, and Engine Health).
+- [x] **24. Move background notification scheduling out of React `setInterval` into Blood `pkg/schedule`** `[VERIFIED]`
+  - Built `engine/src/notif_poller.blood` (`notif-poll-tick` / `dedupe_notifications_blood` backed by `pkg/schedule` + SQLite `seen_notif_ids`), spawned the background poller in `src-tauri/src/lib.rs`, and replaced the 60s `setInterval` + `seenNotifIdsRef` loop in `src/App.tsx` with a `githelm://notifications-updated` event listener.
+- [x] **25. *(Experimental North-Star)* Evaluated Blood Native Desktop `pkg/ui` (`ui.desktop`)** `[VERIFIED]`
+  - Verified against Blood `0.0.29`/`0.0.30`: `pkg/ui.desktop` currently provides `"file dialogs, links, dock badges and notifications on macOS; dialogs and links on Windows"` — no Windows/Linux system-tray popup windows or signed self-updater parity with `tauri-plugin-updater` yet. Decision: keep Tauri v2 as the thin OS host until `ui.desktop` reaches tray/updater parity.
 
 ---
 

@@ -19,6 +19,7 @@ use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
 
 pub struct AppState {
     pub active_login: Mutex<Option<String>>,
@@ -302,6 +303,48 @@ pub fn run() {
             app.deep_link().on_open_url(move |event| {
                 for u in event.urls() {
                     dispatch_deep_link(&listener_handle, u.as_str());
+                }
+            });
+
+            // Phase 6: Blood-driven background notification poller (replaces React 60s setInterval)
+            let poll_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                ticker.tick().await; // skip immediate tick on startup
+                loop {
+                    ticker.tick().await;
+                    let state = poll_handle.state::<AppState>();
+                    let Some(token) = state.active_token() else {
+                        continue;
+                    };
+                    let desktop_enabled = state
+                        .settings
+                        .lock()
+                        .map(|s| s.desktop_notifications)
+                        .unwrap_or(true);
+                    let db_path = state.cache.db_path_str();
+                    if let Some((notifs, toasts)) = blood_engine::notif_poll_tick_with_blood(
+                        &db_path,
+                        &token,
+                        desktop_enabled,
+                    )
+                    .await
+                    {
+                        state.cache.put("notifications", &notifs);
+                        if let Some(w) = poll_handle.get_webview_window("main") {
+                            let _ = w.emit("githelm://notifications-updated", &notifs);
+                        }
+                        if desktop_enabled {
+                            for t in toasts {
+                                let _ = poll_handle
+                                    .notification()
+                                    .builder()
+                                    .title(t.title)
+                                    .body(t.body)
+                                    .show();
+                            }
+                        }
+                    }
                 }
             });
             Ok(())

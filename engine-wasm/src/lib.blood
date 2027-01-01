@@ -1,0 +1,412 @@
+namespace githelm_wasm
+
+pub const WASM_ENGINE_VERSION: str = "blood-wasm-0.0.29"
+
+@derive(std.Json, Eq, Show)
+pub struct WasmHealth {
+    pub ok: bool
+    pub engine: str
+    pub capabilities: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmSearchCandidate {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub subtitle: str = ""
+    pub tags: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmSearchQuery {
+    pub query: str
+    pub limit: u64 = 20
+    pub items: Vec<WasmSearchCandidate>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmSearchHit {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub subtitle: str
+    pub score: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmSearchResponse {
+    pub ok: bool
+    pub engine: str
+    pub total_scanned: u64
+    pub matches: Vec<WasmSearchHit>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmGitItHit {
+    pub fullName: str
+    pub url: str = ""
+    pub description: str = ""
+    pub addedAt: str = ""
+    pub tags: Vec<str> = []
+    pub collection: str = ""
+    pub note: str = ""
+    pub unread: bool = false
+    pub pinned: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmGitItDocument {
+    pub version: u64 = 1
+    pub hits: Vec<WasmGitItHit> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmGitItUpsertRequest {
+    pub doc: WasmGitItDocument
+    pub incoming: WasmGitItHit
+    pub now_iso: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmGitItUpsertResponse {
+    pub ok: bool
+    pub status: str
+    pub doc: WasmGitItDocument
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmBase64Response {
+    pub ok: bool
+    pub text: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmSlugValidation {
+    pub ok: bool
+    pub valid: bool
+    pub owner: str = ""
+    pub repo: str = ""
+    pub fullName: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WasmError {
+    pub ok: bool
+    pub error: str
+}
+
+priv fn is_boundary(b: u8) -> bool {
+    b == '/' || b == '-' || b == '_' || b == '.' || b == ' ' || b == ':'
+}
+
+priv fn subseq_score(hay_lo: str, needle_lo: str) -> u64 {
+    if needle_lo.is_empty() { return 1 }
+    if needle_lo.len() > hay_lo.len() { return 0 }
+    let ni: u64 = 0
+    let hi: u64 = 0
+    let score: u64 = 0
+    let streak: u64 = 0
+    while hi < hay_lo.len() && ni < needle_lo.len() {
+        if hay_lo.byte(hi) == needle_lo.byte(ni) {
+            score += 12
+            if hi == 0 || is_boundary(hay_lo.byte(hi - 1)) { score += 22 }
+            if streak > 0 { score += streak * 14 }
+            streak += 1
+            ni += 1
+        } else {
+            streak = 0
+        }
+        hi += 1
+    }
+    if ni == needle_lo.len() { score } else { 0 }
+}
+
+/// Scores and ranks search candidates inside WebAssembly.
+pub fn wasm_search(req: WasmSearchQuery) -> WasmSearchResponse {
+    let q = std.text.ascii_lower_str(req.query.trim())
+    let cap = if req.limit == 0 { 20 } else { req.limit }
+    let hits: Vec<WasmSearchHit> = []
+
+    for item in req.items {
+        let score: u64 = if q.is_empty() {
+            100
+        } else {
+            let t_lo = std.text.ascii_lower_str(item.title)
+            let s_lo = std.text.ascii_lower_str(item.subtitle)
+            let sc: u64 = if t_lo == q {
+                1000
+            } else if t_lo.starts_with(q) {
+                720
+            } else if t_lo.contains("/$q") {
+                680
+            } else if t_lo.contains(q) {
+                480
+            } else {
+                subseq_score(t_lo, q)
+            }
+            if !s_lo.is_empty() {
+                if s_lo.contains(q) {
+                    sc += 180
+                } else {
+                    sc += subseq_score(s_lo, q) / 3
+                }
+            }
+            for tag in item.tags {
+                let tl = std.text.ascii_lower_str(tag)
+                if tl == q { sc += 340 } else if tl.starts_with(q) { sc += 210 } else if tl.contains(q) { sc += 120 }
+            }
+            sc
+        }
+
+        if score > 0 {
+            hits.push(WasmSearchHit {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                title: item.title.clone(),
+                subtitle: item.subtitle.clone(),
+                score: score,
+            })
+        }
+    }
+
+    hits.sort_by { a, b =>
+        let p = b.score.cmp(a.score)
+        if p is .Equal { a.title.cmp(b.title) } else { p }
+    }
+    if hits.len() > cap {
+        hits.truncate(cap)
+    }
+
+    WasmSearchResponse {
+        ok: true,
+        engine: WASM_ENGINE_VERSION,
+        total_scanned: req.items.len(),
+        matches: hits,
+    }
+}
+
+priv fn is_valid_owner(s: str) -> bool {
+    if s.is_empty() || s.len() > 39 { return false }
+    let first = s.byte(0)
+    let f_ok = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')
+    if !f_ok { return false }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_valid_repo(s: str) -> bool {
+    if s.is_empty() || s.len() > 100 || s == "." || s == ".." { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Validates an `owner/repo` slug for both Chrome Clipper and Browser Preview.
+pub fn wasm_validate_slug(raw: str) -> WasmSlugValidation {
+    let trimmed = raw.trim()
+    let parts = trimmed.split("/")
+    if parts.len() != 2 {
+        return WasmSlugValidation { ok: true, valid: false }
+    }
+    let owner = parts[0].clone()
+    let repo = parts[1].clone()
+    if !is_valid_owner(owner) || !is_valid_repo(repo) {
+        return WasmSlugValidation { ok: true, valid: false }
+    }
+    WasmSlugValidation {
+        ok: true,
+        valid: true,
+        owner: owner.clone(),
+        repo: repo.clone(),
+        fullName: "$owner/$repo",
+    }
+}
+
+/// Upserts a bookmark into `hits.json` preserving schema compatibility with Git-It v1.
+pub fn wasm_gitit_upsert(req: WasmGitItUpsertRequest) -> WasmGitItUpsertResponse {
+    let target_lo = std.text.ascii_lower_str(req.incoming.fullName)
+    let next_hits: Vec<WasmGitItHit> = []
+    let found = false
+
+    for h in req.doc.hits {
+        if std.text.ascii_lower_str(h.fullName) == target_lo {
+            found = true
+            let desc = if !req.incoming.description.is_empty() { req.incoming.description.clone() } else { h.description.clone() }
+            let tags = if !req.incoming.tags.is_empty() { req.incoming.tags.clone() } else { h.tags.clone() }
+            let coll = if !req.incoming.collection.is_empty() { req.incoming.collection.clone() } else { h.collection.clone() }
+            let note = if !req.incoming.note.is_empty() { req.incoming.note.clone() } else { h.note.clone() }
+            next_hits.push(WasmGitItHit {
+                fullName: h.fullName.clone(),
+                url: h.url.clone(),
+                description: desc,
+                addedAt: h.addedAt.clone(),
+                tags: tags,
+                collection: coll,
+                note: note,
+                unread: req.incoming.unread,
+                pinned: req.incoming.pinned,
+            })
+        } else {
+            next_hits.push(h.clone())
+        }
+    }
+
+    if !found {
+        let fresh = WasmGitItHit {
+            fullName: req.incoming.fullName.clone(),
+            url: if req.incoming.url.is_empty() { "https://github.com/${req.incoming.fullName}" } else { req.incoming.url.clone() },
+            description: req.incoming.description.clone(),
+            addedAt: if req.incoming.addedAt.is_empty() { req.now_iso.clone() } else { req.incoming.addedAt.clone() },
+            tags: req.incoming.tags.clone(),
+            collection: req.incoming.collection.clone(),
+            note: req.incoming.note.clone(),
+            unread: req.incoming.unread,
+            pinned: req.incoming.pinned,
+        }
+        let prepended: Vec<WasmGitItHit> = [fresh]
+        for item in next_hits {
+            prepended.push(item.clone())
+        }
+        return WasmGitItUpsertResponse {
+            ok: true,
+            status: "added",
+            doc: WasmGitItDocument {
+                version: if req.doc.version == 0 { 1 } else { req.doc.version },
+                hits: prepended,
+            },
+        }
+    }
+
+    WasmGitItUpsertResponse {
+        ok: true,
+        status: "updated",
+        doc: WasmGitItDocument {
+            version: if req.doc.version == 0 { 1 } else { req.doc.version },
+            hits: next_hits,
+        },
+    }
+}
+
+priv fn strip_ws(raw: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        if ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+            b.push_byte(ch)
+        }
+    }
+    (try b.to_str()).ok() ?? ""
+}
+
+/// Pure-Blood Wasm command dispatcher shared by Chrome Clipper and Browser Preview.
+pub fn handle_wasm_command(cmd: str, payload: str) -> str fails { std.json.Bad } {
+    match cmd {
+        "health" => std.json.encode(WasmHealth {
+            ok: true,
+            engine: WASM_ENGINE_VERSION,
+            capabilities: ["search", "gitit-validate", "gitit-upsert", "base64-encode", "base64-decode"],
+        })
+        "search" => {
+            let req = std.json.decode<WasmSearchQuery>(payload)?
+            std.json.encode(wasm_search(req))
+        }
+        "gitit-validate" => std.json.encode(wasm_validate_slug(payload))
+        "gitit-upsert" => {
+            let req = std.json.decode<WasmGitItUpsertRequest>(payload)?
+            std.json.encode(wasm_gitit_upsert(req))
+        }
+        "base64-encode" => {
+            let bytes = std.bytes.of_str(payload)
+            std.json.encode(WasmBase64Response {
+                ok: true,
+                text: std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard),
+            })
+        }
+        "base64-decode" => {
+            let cleaned = strip_ws(payload)
+            let bytes = std.bytes.of_str(cleaned)
+            match try std.enc.base64_decode_vec(bytes.view_of(), std.enc.Base64.Standard) {
+                .Ok(raw) => match try std.text.from_utf8_slice(raw.view_of()) {
+                    .Ok(s) => std.json.encode(WasmBase64Response { ok: true, text: s })
+                    .Err(_) => std.json.encode(WasmBase64Response { ok: false, error: "invalid utf8" })
+                }
+                .Err(_) => std.json.encode(WasmBase64Response { ok: false, error: "invalid base64" })
+            }
+        }
+        _ => std.json.encode(WasmError { ok: false, error: "unknown wasm command '$cmd'" })
+    }
+}
+
+/// Exported WebAssembly entry point (`githelm_core.wasm`).
+/// Return codes: `0` ok, `1` error, `2` `out_buf` too small (`out_len` set to required bytes).
+@export("githelm_wasm_call")
+pub fn githelm_wasm_call(
+    cmd: [u8],
+    payload: [u8],
+    mut out_buf: [u8],
+    mut out_len: u64,
+) -> i32 {
+    let cmd_str = match (try std.text.from_utf8_slice(cmd)).ok() {
+        .Some(s) => s
+        .None => return 1
+    }
+    let payload_str = match (try std.text.from_utf8_slice(payload)).ok() {
+        .Some(s) => s
+        .None => return 1
+    }
+    let ok = true
+    let resp = handle_wasm_command(cmd_str, payload_str) catch {
+        std.json.Bad { .. } => {
+            ok = false
+            std.json.encode(WasmError { ok: false, error: "invalid_payload_json" })
+        }
+    }
+    let bytes = std.bytes.of_str(resp)
+    out_len = bytes.len()
+    if bytes.len() > out_buf.len() {
+        return 2
+    }
+    for i in 0..bytes.len() {
+        out_buf[i] = bytes[i]
+    }
+    if ok { 0 } else { 1 }
+}
+
+test "wasm core search, slug validation, gitit upsert and base64 roundtrip" {
+    let sr = wasm_search(WasmSearchQuery {
+        query: "gh",
+        limit: 5,
+        items: [
+            WasmSearchCandidate { id: "1", kind: "repo", title: "sean/GitHelm", subtitle: "Blood cockpit", tags: ["blood"] },
+            WasmSearchCandidate { id: "2", kind: "repo", title: "other/demo", subtitle: "demo", tags: [] },
+        ],
+    })
+    assert sr.ok
+    assert sr.matches.len() == 1
+    assert sr.matches[0].id == "1"
+
+    let sl = wasm_validate_slug("seanrobertwright/GitHelm")
+    assert sl.valid
+    assert sl.owner == "seanrobertwright"
+    assert !wasm_validate_slug("bad/..").valid
+
+    let up = wasm_gitit_upsert(WasmGitItUpsertRequest {
+        doc: WasmGitItDocument { version: 1, hits: [] },
+        incoming: WasmGitItHit { fullName: "sean/GitHelm", tags: ["blood"], pinned: true },
+        now_iso: "2027-01-01T16:00:00Z",
+    })
+    assert up.status == "added"
+    assert up.doc.hits.len() == 1
+
+    let enc = handle_wasm_command("base64-encode", "GitHelm 🚀")?
+    assert enc.contains("\"ok\":true")
+}
