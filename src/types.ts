@@ -501,6 +501,23 @@ export interface LocalTagItem {
   date: string;
 }
 
+export interface LocalWorktreeItem {
+  path: string;
+  head_sha: string;
+  branch: string;
+  is_main: boolean;
+  is_bare: boolean;
+  is_detached: boolean;
+  is_locked: boolean;
+  prunable: boolean;
+}
+
+export interface LocalRemoteItem {
+  name: string;
+  fetch_url: string;
+  push_url: string;
+}
+
 export interface GistItem {
   id: string;
   description: string;

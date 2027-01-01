@@ -1,6 +1,7 @@
 use crate::blood_engine::scan_roots_with_blood;
 use crate::models::{
-    LocalCommitItem, LocalFileChange, LocalRepoStatus, LocalStashEntry, LocalTagItem,
+    LocalCommitItem, LocalFileChange, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
+    LocalTagItem, LocalWorktreeItem,
 };
 use std::path::Path;
 use std::process::Stdio;
@@ -452,6 +453,197 @@ pub async fn delete_local_tag(repo_path: &str, tag_name: &str) -> Result<String,
         return Err("Tag name cannot be empty.".to_string());
     }
     run_git(repo_path, &["tag", "-d", cleaned]).await
+}
+
+pub fn parse_worktree_porcelain(raw: &str) -> Vec<LocalWorktreeItem> {
+    let mut items: Vec<LocalWorktreeItem> = Vec::new();
+    let mut cur: Option<LocalWorktreeItem> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if let Some(item) = cur.take() {
+                items.push(item);
+            }
+            continue;
+        }
+        if let Some(path) = trimmed.strip_prefix("worktree ") {
+            if let Some(prev) = cur.take() {
+                items.push(prev);
+            }
+            cur = Some(LocalWorktreeItem {
+                path: path.trim().to_string(),
+                head_sha: String::new(),
+                branch: String::new(),
+                is_main: items.is_empty(),
+                is_bare: false,
+                is_detached: false,
+                is_locked: false,
+                prunable: false,
+            });
+        } else if let Some(ref mut item) = cur {
+            if let Some(sha) = trimmed.strip_prefix("HEAD ") {
+                item.head_sha = sha.trim().chars().take(7).collect();
+            } else if let Some(branch) = trimmed.strip_prefix("branch ") {
+                let b = branch.trim();
+                item.branch = b
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(b)
+                    .to_string();
+            } else if trimmed == "bare" {
+                item.is_bare = true;
+            } else if trimmed == "detached" {
+                item.is_detached = true;
+                if item.branch.is_empty() {
+                    item.branch = "(detached)".to_string();
+                }
+            } else if trimmed == "locked" || trimmed.starts_with("locked ") {
+                item.is_locked = true;
+            } else if trimmed == "prunable" || trimmed.starts_with("prunable ") {
+                item.prunable = true;
+            }
+        }
+    }
+    if let Some(last) = cur.take() {
+        items.push(last);
+    }
+    items
+}
+
+pub async fn list_worktrees(repo_path: &str) -> Result<Vec<LocalWorktreeItem>, String> {
+    let out = run_git(repo_path, &["worktree", "list", "--porcelain"]).await?;
+    Ok(parse_worktree_porcelain(&out))
+}
+
+pub async fn add_worktree(
+    repo_path: &str,
+    target_path: &str,
+    branch: &str,
+    create_branch: bool,
+) -> Result<String, String> {
+    let tp = target_path.trim();
+    let br = branch.trim();
+    if tp.is_empty() || br.is_empty() {
+        return Err("Worktree path and branch name are required.".to_string());
+    }
+    if create_branch {
+        run_git(repo_path, &["worktree", "add", "-b", br, tp]).await?;
+        Ok(format!("Created worktree at {tp} on new branch {br}"))
+    } else {
+        run_git(repo_path, &["worktree", "add", tp, br]).await?;
+        Ok(format!("Created worktree at {tp} on branch {br}"))
+    }
+}
+
+pub async fn remove_worktree(
+    repo_path: &str,
+    worktree_path: &str,
+    force: bool,
+) -> Result<String, String> {
+    let wp = worktree_path.trim();
+    if wp.is_empty() {
+        return Err("Worktree path is required.".to_string());
+    }
+    if force {
+        run_git(repo_path, &["worktree", "remove", "--force", wp]).await?;
+    } else {
+        run_git(repo_path, &["worktree", "remove", wp]).await?;
+    }
+    Ok(format!("Removed worktree {wp}"))
+}
+
+pub async fn prune_worktrees(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["worktree", "prune"]).await?;
+    Ok("Pruned stale worktree metadata.".to_string())
+}
+
+pub fn parse_remote_list(raw: &str) -> Vec<LocalRemoteItem> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, LocalRemoteItem> =
+        std::collections::HashMap::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(name) = parts.next() else { continue };
+        let Some(url) = parts.next() else { continue };
+        let kind = parts.next().unwrap_or("");
+
+        if !map.contains_key(name) {
+            order.push(name.to_string());
+            map.insert(
+                name.to_string(),
+                LocalRemoteItem {
+                    name: name.to_string(),
+                    fetch_url: String::new(),
+                    push_url: String::new(),
+                },
+            );
+        }
+        if let Some(entry) = map.get_mut(name) {
+            if kind.contains("push") {
+                entry.push_url = url.to_string();
+            } else {
+                entry.fetch_url = url.to_string();
+            }
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|k| map.remove(&k))
+        .collect()
+}
+
+pub async fn list_remotes(repo_path: &str) -> Result<Vec<LocalRemoteItem>, String> {
+    let out = run_git(repo_path, &["remote", "-v"]).await?;
+    Ok(parse_remote_list(&out))
+}
+
+pub async fn add_remote(repo_path: &str, name: &str, url: &str) -> Result<String, String> {
+    let n = name.trim();
+    let u = url.trim();
+    if n.is_empty() || u.is_empty() || n.contains(char::is_whitespace) {
+        return Err("Valid remote name and URL are required.".to_string());
+    }
+    run_git(repo_path, &["remote", "add", n, u]).await?;
+    Ok(format!("Added remote {n} ({u})"))
+}
+
+pub async fn remove_remote(repo_path: &str, name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Remote name is required.".to_string());
+    }
+    run_git(repo_path, &["remote", "remove", n]).await?;
+    Ok(format!("Removed remote {n}"))
+}
+
+pub async fn fetch_all_remotes(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["fetch", "--all", "--prune"]).await?;
+    Ok("Fetched all remotes (--prune).".to_string())
+}
+
+pub async fn pull_with_strategy(
+    repo_path: &str,
+    remote: &str,
+    rebase: bool,
+) -> Result<String, String> {
+    let r = if remote.trim().is_empty() {
+        "origin"
+    } else {
+        remote.trim()
+    };
+    if rebase {
+        run_git(repo_path, &["pull", "--rebase", r]).await?;
+        Ok(format!("Pulled from {r} with --rebase."))
+    } else {
+        run_git(repo_path, &["pull", "--no-rebase", r]).await?;
+        Ok(format!("Pulled from {r} (merge)."))
+    }
 }
 
 pub async fn discard_file_changes(repo_path: &str, file_path: &str) -> Result<String, String> {

@@ -24,9 +24,11 @@ import type {
   IssueItem,
   LocalCodeSearchResponse,
   LocalCommitItem,
+  LocalRemoteItem,
   LocalRepoStatus,
   LocalStashEntry,
   LocalTagItem,
+  LocalWorktreeItem,
   MilestoneInfo,
   NotificationItem,
   PrBundle,
@@ -429,6 +431,28 @@ export const api = {
     call<string>('local_push_tag', { repoPath, tagName }),
   localDeleteTag: (repoPath: string, tagName: string) =>
     call<string>('local_delete_tag', { repoPath, tagName }),
+  localListWorktrees: (repoPath: string) =>
+    call<LocalWorktreeItem[]>('local_list_worktrees', { repoPath }),
+  localAddWorktree: (
+    repoPath: string,
+    targetPath: string,
+    branch: string,
+    createBranch: boolean,
+  ) =>
+    call<string>('local_add_worktree', { repoPath, targetPath, branch, createBranch }),
+  localRemoveWorktree: (repoPath: string, worktreePath: string, force = false) =>
+    call<string>('local_remove_worktree', { repoPath, worktreePath, force }),
+  localPruneWorktrees: (repoPath: string) =>
+    call<string>('local_prune_worktrees', { repoPath }),
+  localListRemotes: (repoPath: string) =>
+    call<LocalRemoteItem[]>('local_list_remotes', { repoPath }),
+  localAddRemote: (repoPath: string, name: string, url: string) =>
+    call<string>('local_add_remote', { repoPath, name, url }),
+  localRemoveRemote: (repoPath: string, name: string) =>
+    call<string>('local_remove_remote', { repoPath, name }),
+  localFetchAll: (repoPath: string) => call<string>('local_fetch_all', { repoPath }),
+  localPullStrategy: (repoPath: string, remote: string, rebase: boolean) =>
+    call<string>('local_pull_strategy', { repoPath, remote, rebase }),
 
   bloodSearch: async (
     query: string,

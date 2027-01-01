@@ -420,6 +420,15 @@ pub fn run() {
             commands::local_git::local_create_tag,
             commands::local_git::local_push_tag,
             commands::local_git::local_delete_tag,
+            commands::local_git::local_list_worktrees,
+            commands::local_git::local_add_worktree,
+            commands::local_git::local_remove_worktree,
+            commands::local_git::local_prune_worktrees,
+            commands::local_git::local_list_remotes,
+            commands::local_git::local_add_remote,
+            commands::local_git::local_remove_remote,
+            commands::local_git::local_fetch_all,
+            commands::local_git::local_pull_strategy,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
@@ -709,5 +718,50 @@ jobs:
         assert_eq!(tags[0].short_sha, "acc280d");
         assert_eq!(tags[0].message, "Wave 8 release");
         assert_eq!(tags[1].date, "2026-12-30");
+    }
+
+    #[test]
+    fn parses_git_worktree_porcelain_and_remote_list() {
+        let wt_raw = "\
+worktree E:/Projects/GitHelm
+HEAD 5f04edb1234567890
+branch refs/heads/main
+
+worktree E:/Projects/GitHelm-wt-agent2
+HEAD abcdef1234567890
+branch refs/heads/feat/agent-2
+locked
+
+worktree E:/Projects/GitHelm-wt-old
+HEAD 9999999123456789
+detached
+prunable gitdir file points to non-existent location
+";
+        let wts = local_git::parse_worktree_porcelain(wt_raw);
+        assert_eq!(wts.len(), 3);
+        assert!(wts[0].is_main);
+        assert_eq!(wts[0].branch, "main");
+        assert_eq!(wts[0].head_sha, "5f04edb");
+        assert!(!wts[1].is_main);
+        assert!(wts[1].is_locked);
+        assert_eq!(wts[1].branch, "feat/agent-2");
+        assert!(wts[2].is_detached);
+        assert!(wts[2].prunable);
+
+        let remotes_raw = "\
+origin\thttps://github.com/seanrobertwright/GitHelm.git (fetch)
+origin\thttps://github.com/seanrobertwright/GitHelm.git (push)
+upstream\tgit@github.com:org/GitHelm.git (fetch)
+upstream\tgit@github.com:org/GitHelm.git (push)
+";
+        let remotes = local_git::parse_remote_list(remotes_raw);
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes[0].name, "origin");
+        assert_eq!(
+            remotes[0].fetch_url,
+            "https://github.com/seanrobertwright/GitHelm.git"
+        );
+        assert_eq!(remotes[1].name, "upstream");
+        assert_eq!(remotes[1].push_url, "git@github.com:org/GitHelm.git");
     }
 }

@@ -10,8 +10,10 @@ import {
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
+  Globe,
   HardDrive,
   History,
+  Layers,
   Minus,
   Plus,
   RefreshCw,
@@ -29,9 +31,11 @@ import type {
   LocalCodeSearchHit,
   LocalCommitItem,
   LocalFileChange,
+  LocalRemoteItem,
   LocalRepoStatus,
   LocalStashEntry,
   LocalTagItem,
+  LocalWorktreeItem,
 } from '../../types';
 import { CreatePrModal } from '../modals/CreatePrModal';
 
@@ -66,7 +70,18 @@ export function countConflictMarkers(text: string): number {
   return count;
 }
 
-type WorkshopTab = 'changes' | 'history' | 'stashes' | 'tags' | 'search';
+export function suggestWorktreePath(repoPath: string, branchName: string): string {
+  const cleanedPath = repoPath.replace(/[\\/]+$/, '');
+  const slug = branchName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!cleanedPath || !slug) return '';
+  return `${cleanedPath}-wt-${slug}`;
+}
+
+type WorkshopTab = 'changes' | 'history' | 'stashes' | 'tags' | 'worktrees' | 'remotes' | 'search';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -99,6 +114,14 @@ export function LocalWorkshopView({
   const [tags, setTags] = useState<LocalTagItem[]>([]);
   const [newTagName, setNewTagName] = useState('');
   const [newTagMessage, setNewTagMessage] = useState('');
+  const [worktrees, setWorktrees] = useState<LocalWorktreeItem[]>([]);
+  const [wtBranch, setWtBranch] = useState('');
+  const [wtPath, setWtPath] = useState('');
+  const [wtCreateBranch, setWtCreateBranch] = useState(true);
+  const [remotes, setRemotes] = useState<LocalRemoteItem[]>([]);
+  const [newRemoteName, setNewRemoteName] = useState('');
+  const [newRemoteUrl, setNewRemoteUrl] = useState('');
+  const [pullRemote, setPullRemote] = useState('origin');
   const [commits, setCommits] = useState<LocalCommitItem[]>([]);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [commitDiffText, setCommitDiffText] = useState<string>('');
@@ -116,16 +139,23 @@ export function LocalWorkshopView({
   const [createPrOpen, setCreatePrOpen] = useState(false);
 
   const loadRepoExtras = async (repoPath: string) => {
-    const [br, st, cm, tg] = await Promise.all([
+    const [br, st, cm, tg, wt, rm] = await Promise.all([
       api.localListBranches(repoPath).catch(() => [] as string[]),
       api.localListStashes(repoPath).catch(() => [] as LocalStashEntry[]),
       api.localListCommits(repoPath, 40).catch(() => [] as LocalCommitItem[]),
       api.localListTags(repoPath).catch(() => [] as LocalTagItem[]),
+      api.localListWorktrees(repoPath).catch(() => [] as LocalWorktreeItem[]),
+      api.localListRemotes(repoPath).catch(() => [] as LocalRemoteItem[]),
     ]);
     setBranches(br);
     setStashes(st);
     setCommits(cm);
     setTags(tg);
+    setWorktrees(wt);
+    setRemotes(rm);
+    if (rm.length > 0 && !rm.some((r) => r.name === pullRemote)) {
+      setPullRemote(rm[0].name);
+    }
     setSelectedCommitSha((prev) =>
       prev && cm.some((c) => c.sha === prev) ? prev : (cm[0]?.sha ?? null),
     );
@@ -634,6 +664,32 @@ export function LocalWorkshopView({
             >
               <Tag className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
               <span>Tags ({tags.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('worktrees')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'worktrees'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Worktrees ({worktrees.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkshopTab('remotes')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'remotes'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Remotes ({remotes.length})</span>
             </button>
 
             <button
@@ -1262,7 +1318,367 @@ export function LocalWorkshopView({
             </div>
           )}
 
-          {/* Tab 5: Blood Native Local Code Search */}
+          {/* Tab 5: Git Worktrees (Built for Parallel AI Coding Agents) */}
+          {workshopTab === 'worktrees' && (
+            <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-[var(--gh-text)]">Git Worktree Manager</div>
+                    <div className="text-[11px] text-[var(--gh-muted)]">
+                      Spin up isolated working directories on separate branches for parallel AI agent sessions (Claude / Codex / Antigravity).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const msg = await api.localPruneWorktrees(activeRepo.path);
+                        setNotice(msg);
+                        await loadRepoExtras(activeRepo.path);
+                      } catch (e) {
+                        setError(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-[11px] font-semibold text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Prune Stale</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={wtBranch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setWtBranch(val);
+                      setWtPath(suggestWorktreePath(activeRepo.path, val));
+                    }}
+                    placeholder="Branch name (e.g. feat/agent-2)"
+                    className="w-52 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={wtPath}
+                    onChange={(e) => setWtPath(e.target.value)}
+                    placeholder="Target folder path"
+                    className="min-w-64 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                  />
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--gh-muted)]">
+                    <input
+                      type="checkbox"
+                      checked={wtCreateBranch}
+                      onChange={(e) => setWtCreateBranch(e.target.checked)}
+                      className="accent-[var(--gh-accent)]"
+                    />
+                    <span>New branch (-b)</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy || !wtBranch.trim() || !wtPath.trim()}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const msg = await api.localAddWorktree(
+                          activeRepo.path,
+                          wtPath.trim(),
+                          wtBranch.trim(),
+                          wtCreateBranch,
+                        );
+                        setNotice(msg);
+                        setWtBranch('');
+                        setWtPath('');
+                        await loadRepoExtras(activeRepo.path);
+                      } catch (e) {
+                        setError(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Worktree</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {worktrees.map((wt) => (
+                  <div
+                    key={wt.path}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <GitBranch className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                        <span className="font-mono font-bold text-[var(--gh-text)]">
+                          {wt.branch || '(detached)'}
+                        </span>
+                        {wt.head_sha && (
+                          <span className="rounded bg-[var(--gh-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gh-subtle)]">
+                            {wt.head_sha}
+                          </span>
+                        )}
+                        {wt.is_main && (
+                          <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            Main
+                          </span>
+                        )}
+                        {wt.prunable && (
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                            Prunable
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--gh-muted)]">
+                        {wt.path}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => api.localOpenInTool(wt.path, 'antigravity')}
+                        className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-1 text-[11px] text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        Antigravity
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => api.localOpenInTool(wt.path, 'vscode')}
+                        className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-1 text-[11px] text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        VS Code
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => api.localOpenInTool(wt.path, 'terminal')}
+                        className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-1 text-[11px] text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
+                      >
+                        Terminal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => api.localOpenInTool(wt.path, 'explorer')}
+                        className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] p-1 text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                        title="Open in Explorer"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      </button>
+                      {!wt.is_main && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError(null);
+                            try {
+                              const msg = await api.localRemoveWorktree(activeRepo.path, wt.path, true);
+                              setNotice(msg);
+                              await loadRepoExtras(activeRepo.path);
+                            } catch (e) {
+                              setError(String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] p-1 text-[var(--gh-subtle)] hover:border-red-500/40 hover:text-red-300"
+                          title="Remove worktree"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 6: Multi-Remote & Pull-Rebase Controls */}
+          {workshopTab === 'remotes' && (
+            <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-[var(--gh-text)]">Sync Remote:</span>
+                  <select
+                    value={pullRemote}
+                    onChange={(e) => setPullRemote(e.target.value)}
+                    className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-xs text-[var(--gh-text)]"
+                  >
+                    {remotes.map((r) => (
+                      <option key={r.name} value={r.name}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const msg = await api.localFetchAll(activeRepo.path);
+                        setNotice(msg);
+                        await onRefreshLocalRepos();
+                      } catch (e) {
+                        setError(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                    <span>Fetch All (--prune)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const msg = await api.localPullStrategy(activeRepo.path, pullRemote, true);
+                        setNotice(msg);
+                        await onRefreshLocalRepos();
+                      } catch (e) {
+                        setError(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                  >
+                    <GitMerge className="h-3.5 w-3.5" />
+                    <span>Pull (--rebase)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const msg = await api.localPullStrategy(activeRepo.path, pullRemote, false);
+                        setNotice(msg);
+                        await onRefreshLocalRepos();
+                      } catch (e) {
+                        setError(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-50"
+                  >
+                    <span>Pull (Merge)</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3.5">
+                <Globe className="h-4 w-4 shrink-0 text-[var(--gh-accent)]" />
+                <input
+                  type="text"
+                  value={newRemoteName}
+                  onChange={(e) => setNewRemoteName(e.target.value)}
+                  placeholder="Remote name (e.g. upstream)"
+                  className="w-48 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newRemoteUrl}
+                  onChange={(e) => setNewRemoteUrl(e.target.value)}
+                  placeholder="https://github.com/owner/repo.git"
+                  className="min-w-64 flex-1 rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !newRemoteName.trim() || !newRemoteUrl.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      const msg = await api.localAddRemote(
+                        activeRepo.path,
+                        newRemoteName.trim(),
+                        newRemoteUrl.trim(),
+                      );
+                      setNotice(msg);
+                      setNewRemoteName('');
+                      setNewRemoteUrl('');
+                      await loadRepoExtras(activeRepo.path);
+                    } catch (e) {
+                      setError(String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Remote</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {remotes.map((r) => (
+                  <div
+                    key={r.name}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-[var(--gh-accent)]">{r.name}</div>
+                      <div className="truncate font-mono text-[11px] text-[var(--gh-muted)]">
+                        fetch: {r.fetch_url}
+                      </div>
+                      {r.push_url && r.push_url !== r.fetch_url && (
+                        <div className="truncate font-mono text-[11px] text-[var(--gh-subtle)]">
+                          push: {r.push_url}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setError(null);
+                        try {
+                          const msg = await api.localRemoveRemote(activeRepo.path, r.name);
+                          setNotice(msg);
+                          await loadRepoExtras(activeRepo.path);
+                        } catch (e) {
+                          setError(String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] p-1 text-[var(--gh-subtle)] hover:border-red-500/40 hover:text-red-300"
+                      title="Remove remote"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 7: Blood Native Local Code Search */}
           {workshopTab === 'search' && (
             <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)] p-5">
               <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3">
