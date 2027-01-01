@@ -1,6 +1,6 @@
 [package]
 name = "githelm"
-version = "0.3.0"
+version = "0.4.0"
 description = "Cross-platform crimson-dark desktop command deck for GitHub"
 authors = ["Sean Robert Wright"]
 license = "MIT"
