@@ -46,7 +46,7 @@ priv fn write_json_line(body: str) needs { std.sys.Stdio } fails { std.sys.IoErr
 }
 
 /// Executes a single engine command against a string payload and returns a compact JSON line.
-pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, std.sys.Process, Dpapi, SealedBox } fails { std.json.Bad } {
+pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, Dpapi, SealedBox, NativeHttp } fails { std.json.Bad } {
     match cmd {
         "health" => {
             let rep = HealthReport {
@@ -79,6 +79,15 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
                     "credential-vault",
                     "dpapi",
                     "sealed-box",
+                    "native-https",
+                    "github-client",
+                    "gitit-remote",
+                    "wiki-clone",
+                    "zip-inspect",
+                    "oauth-device",
+                    "release-check",
+                    "ai-orchestrator",
+                    "jsonrpc",
                 ],
             }
             std.json.encode(rep)
@@ -387,6 +396,65 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
             let secret = std.Redacted.new(req.secret_value)
             std.json.encode(seal_github_secret_blood(req.public_key_b64, secret))
         }
+        "github-api" => {
+            let req = std.json.decode<GitHubApiRequest>(payload)?
+            std.json.encode(github_api_call_blood(req))
+        }
+        "verify-token" => {
+            let req = std.json.decode<VerifyTokenRequest>(payload)?
+            std.json.encode(verify_token_user_blood(std.Redacted.new(req.token)))
+        }
+        "oauth-device-start" => {
+            let req = std.json.decode<DeviceFlowStartRequest>(payload)?
+            std.json.encode(start_device_flow_blood(req.client_id))
+        }
+        "oauth-device-poll" => {
+            let req = std.json.decode<DeviceFlowPollRequest>(payload)?
+            std.json.encode(poll_device_flow_blood(req.client_id, req.device_code))
+        }
+        "check-updates" => {
+            let req = std.json.decode<CheckUpdatesRequest>(payload)?
+            std.json.encode(check_latest_release_blood(req))
+        }
+        "gitit-remote-fetch" => {
+            let req = std.json.decode<GitItRemoteFetchRequest>(payload)?
+            std.json.encode(gitit_fetch_hits_blood(req))
+        }
+        "gitit-remote-upsert" => {
+            let req = std.json.decode<GitItRemoteUpsertRequest>(payload)?
+            std.json.encode(gitit_upsert_remote_blood(req))
+        }
+        "gitit-remote-remove" => {
+            let req = std.json.decode<GitItRemoteRemoveRequest>(payload)?
+            std.json.encode(gitit_remove_remote_blood(req))
+        }
+        "fetch-wiki" => {
+            let req = std.json.decode<FetchWikiRequest>(payload)?
+            std.json.encode(fetch_wiki_pages_blood(req))
+        }
+        "download-artifact" => {
+            let req = std.json.decode<DownloadArtifactRequest>(payload)?
+            std.json.encode(download_actions_artifact_blood(req))
+        }
+        "ai-detect-providers" => {
+            let req = std.json.decode<DetectAiProvidersRequest>(payload)?
+            std.json.encode(DetectAiProvidersResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                providers: detect_ai_providers_blood(req.has_github_token, req.has_custom_key),
+            })
+        }
+        "ai-ask" => {
+            let req = std.json.decode<RunAiPromptRequest>(payload)?
+            std.json.encode(run_plain_english_ai_blood(req))
+        }
+        "ai-diagnose-ci" => {
+            let req = std.json.decode<DiagnoseCiRequest>(payload)?
+            std.json.encode(diagnose_ci_failure_blood(req))
+        }
+        "jsonrpc" => {
+            dispatch_jsonrpc_blood(payload)
+        }
         _ => {
             let err = ErrorReport {
                 ok: false,
@@ -397,7 +465,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, 
     }
 }
 
-priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox } fails { std.sys.IoError } {
+priv fn run_serve_loop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.bytes.Bytes.with_capacity(4096)
 
@@ -456,7 +524,7 @@ priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdi
     0
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
 
     match cmd {
@@ -484,7 +552,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.
             write_json_line(std.json.encode(res))?
             0
         }
-        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" | "store-open" | "store-put" | "store-get" | "store-stats" | "store-meta-put" | "store-meta-get" | "palette-sync" | "palette-query" | "parse-workflow-inputs" | "parse-repo" | "parse-issue" | "parse-commit-summary" | "parse-release" | "parse-notification" | "format-user-event" | "parse-dependabot-alerts" | "parse-secret-alerts" | "parse-code-alerts" | "summarize-security-status" | "merge-repo-topics" | "build-asset-upload-url" | "sanitize-artifact-filename" | "parse-deep-link" | "dismiss-reasons" | "parse-topic-list" | "workspace-audit" | "validate-release-tag" | "validate-actions-key" | "gitit-upsert" | "gitit-remove" | "gitit-filter" | "vault-load" | "vault-save" | "vault-protect" | "vault-unprotect" | "vault-probe-gh" | "vault-read-gitit-local" | "seal-github-secret" => {
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "tokenize-ansi-log" | "highlight" | "side-by-side-diff" | "parse-conflicts" | "render-markdown" | "triage-notif" | "semver-cmp" | "store-open" | "store-put" | "store-get" | "store-stats" | "store-meta-put" | "store-meta-get" | "palette-sync" | "palette-query" | "parse-workflow-inputs" | "parse-repo" | "parse-issue" | "parse-commit-summary" | "parse-release" | "parse-notification" | "format-user-event" | "parse-dependabot-alerts" | "parse-secret-alerts" | "parse-code-alerts" | "summarize-security-status" | "merge-repo-topics" | "build-asset-upload-url" | "sanitize-artifact-filename" | "parse-deep-link" | "dismiss-reasons" | "parse-topic-list" | "workspace-audit" | "validate-release-tag" | "validate-actions-key" | "gitit-upsert" | "gitit-remove" | "gitit-filter" | "vault-load" | "vault-save" | "vault-protect" | "vault-unprotect" | "vault-probe-gh" | "vault-read-gitit-local" | "seal-github-secret" | "github-api" | "verify-token" | "oauth-device-start" | "oauth-device-poll" | "check-updates" | "gitit-remote-fetch" | "gitit-remote-upsert" | "gitit-remote-remove" | "fetch-wiki" | "download-artifact" | "ai-detect-providers" | "ai-ask" | "ai-diagnose-ci" | "jsonrpc" => {
             let raw = read_payload(args, 1)?
             write_json_line(handle_engine_command(cmd, raw)?)?
             0
@@ -502,7 +570,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.
 
 /// Entry point for the GitHelm native Blood core engine.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox } {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
         try {
             let args = std.os.args()
             dispatch(args)?

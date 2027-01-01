@@ -307,6 +307,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::dispatch::blood_dispatch,
             commands::auth::get_bootstrap_state,
             commands::auth::get_telemetry,
             commands::auth::detect_local_credentials,
@@ -1287,6 +1288,24 @@ index 1111111..2222222 100644
             assert_eq!(active.as_deref(), Some("sean"));
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].token, "ghp_dpapi_roundtrip_test");
+
+            // Phase 5 in-process C-ABI verification: JSON-RPC 2.0 dispatch, AI detection & OAuth/token guards
+            let rpc_health = blood_engine::dispatch_jsonrpc_with_blood("health", &serde_json::json!({}))
+                .await
+                .expect("jsonrpc health");
+            assert_eq!(rpc_health["ok"], true);
+            let ai_list = blood_engine::detect_ai_providers_with_blood(true, false)
+                .await
+                .expect("blood ai-detect-providers");
+            assert_eq!(ai_list.len(), 6);
+            assert!(blood_engine::verify_token_user_with_blood("   ")
+                .await
+                .expect("verify-token-opt")
+                .is_err());
+            assert!(blood_engine::start_device_flow_with_blood("")
+                .await
+                .expect("oauth-device-start-opt")
+                .is_err());
 
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

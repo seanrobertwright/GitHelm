@@ -1,0 +1,205 @@
+namespace githelm_engine
+
+/// Native OS HTTPS/HTTP C FFI service (`c/http_win.c` WinHTTP on Windows, `c/http_unix.c` libcurl on Linux/macOS).
+extern service NativeHttp {
+    fn request(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        timeout_ms: u32,
+        mut out_buf: [u8],
+        mut out_len: u64,
+    ) -> i32 = "githelm_http_request"
+
+    fn take_pending(
+        mut out_buf: [u8],
+        mut out_len: u64,
+    ) -> i32 = "githelm_http_take_pending"
+}
+
+/// Parsed HTTP response returned by `http_call_blood`.
+pub struct HttpResponse {
+    pub ok: bool
+    pub status: u32
+    pub headers_raw: str
+    pub body: Vec<u8>
+    pub error: str
+    pub rate_limit: u64
+    pub rate_remaining: u64
+    pub rate_reset: u64
+}
+
+/// Summary of a ZIP artifact archive inspected natively via Blood `pkg/zip`.
+@derive(std.Json, Eq, Show)
+pub struct ZipInspectResponse {
+    pub ok: bool
+    pub engine: str
+    pub entry_count: u64
+    pub entries: Vec<str>
+    pub error: str = ""
+}
+
+priv fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    let b0: u32 = buf[off].to_u64().to_u32()
+    let b1: u32 = buf[off + 1].to_u64().to_u32()
+    let b2: u32 = buf[off + 2].to_u64().to_u32()
+    let b3: u32 = buf[off + 3].to_u64().to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+/// Extracts a case-insensitive HTTP response header value from raw CRLF headers.
+pub fn http_find_header(headers_raw: str, name_lower: str) -> Option<str> {
+    for line in headers_raw.lines() {
+        let trimmed = line.trim()
+        if (try trimmed.find(":")).ok() is .Some(colon) {
+            let k = std.text.ascii_lower_str(trimmed[0..colon].trim())
+            if k == name_lower {
+                let v = trimmed[(colon + 1)..trimmed.len()].trim()
+                return .Some(v.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn unpack_http_frame(buf: [u8], total_len: u64) -> HttpResponse {
+    if total_len < 12 || buf.len() < 12 {
+        return HttpResponse {
+            ok: false,
+            status: 0,
+            headers_raw: "",
+            body: [],
+            error: "truncated http response frame",
+            rate_limit: 0,
+            rate_remaining: 0,
+            rate_reset: 0,
+        }
+    }
+    let status = read_u32_le(buf, 0)
+    let hdr_len = read_u32_le(buf, 4).to_u64()
+    let body_len = read_u32_le(buf, 8).to_u64()
+    let hdr_end = 12 + hdr_len
+    let body_end = hdr_end + body_len
+
+    let headers_raw = if hdr_len > 0 && hdr_end <= buf.len() {
+        let hb: Vec<u8> = []
+        for i in 12..hdr_end {
+            hb.push(buf[i])
+        }
+        (try std.text.from_utf8_slice(hb.view_of())).ok() ?? ""
+    } else {
+        ""
+    }
+
+    let body: Vec<u8> = Vec.with_capacity<u8>(body_len)
+    if body_len > 0 && body_end <= buf.len() {
+        for i in hdr_end..body_end {
+            body.push(buf[i])
+        }
+    }
+
+    let rl_limit: u64 = match http_find_header(headers_raw, "x-ratelimit-limit") {
+        .Some(v) => (try std.num.parse_u64(v)).ok() ?? 0
+        .None => 0
+    }
+    let rl_rem: u64 = match http_find_header(headers_raw, "x-ratelimit-remaining") {
+        .Some(v) => (try std.num.parse_u64(v)).ok() ?? 0
+        .None => 0
+    }
+    let rl_reset: u64 = match http_find_header(headers_raw, "x-ratelimit-reset") {
+        .Some(v) => (try std.num.parse_u64(v)).ok() ?? 0
+        .None => 0
+    }
+
+    if status == 0 {
+        let err_msg = (try std.text.from_utf8_slice(body.view_of())).ok() ?? "network request failed"
+        HttpResponse {
+            ok: false,
+            status: 0,
+            headers_raw: headers_raw,
+            body: body,
+            error: err_msg,
+            rate_limit: rl_limit,
+            rate_remaining: rl_rem,
+            rate_reset: rl_reset,
+        }
+    } else {
+        HttpResponse {
+            ok: status >= 200 && status < 300,
+            status: status,
+            headers_raw: headers_raw,
+            body: body,
+            error: "",
+            rate_limit: rl_limit,
+            rate_remaining: rl_rem,
+            rate_reset: rl_reset,
+        }
+    }
+}
+
+/// Executes an HTTP/HTTPS request through the native OS transport with single-execution buffer growth.
+pub fn http_call_blood(
+    method: str,
+    url: str,
+    headers: str,
+    body: [u8],
+    timeout_ms: u32,
+) -> HttpResponse needs { NativeHttp } {
+    let m_bytes = std.bytes.of_str(method)
+    let u_bytes = std.bytes.of_str(url)
+    let h_bytes = std.bytes.of_str(headers)
+
+    let init_cap: u64 = 262144
+    let out_buf = Vec.filled<u8>(init_cap, 0)
+    let out_len: u64 = 0
+
+    let rc = NativeHttp.request(
+        m_bytes.view_of(),
+        u_bytes.view_of(),
+        h_bytes.view_of(),
+        body,
+        timeout_ms,
+        mut out_buf.view_of_mut(),
+        mut out_len,
+    )
+
+    if rc == 2 && out_len > 0 && out_len <= 67108864 {
+        let big = Vec.filled<u8>(out_len, 0)
+        let out_len2: u64 = 0
+        let _ = NativeHttp.take_pending(mut big.view_of_mut(), mut out_len2)
+        return unpack_http_frame(big.view_of(), out_len2)
+    }
+
+    unpack_http_frame(out_buf.view_of(), out_len)
+}
+
+/// Returns the HTTP response body decoded as UTF-8 text.
+pub fn http_body_text(resp: HttpResponse) -> str {
+    (try std.text.from_utf8_slice(resp.body.view_of())).ok() ?? ""
+}
+
+/// Inspects a ZIP archive byte slice using Blood's `pkg/zip` and returns entry names.
+pub fn inspect_zip_bytes_blood(data: [u8]) -> ZipInspectResponse {
+    match try zip.Archive.from_bytes(data) {
+        .Ok(arch) => {
+            let names: Vec<str> = []
+            for e in arch.entries() {
+                names.push(e.path.clone())
+            }
+            ZipInspectResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                entry_count: names.len(),
+                entries: names,
+            }
+        }
+        .Err(_) => ZipInspectResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            entry_count: 0,
+            entries: [],
+            error: "invalid zip archive",
+        }
+    }
+}

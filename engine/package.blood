@@ -2,16 +2,20 @@ Package {
     name: "githelm_engine"
     entry: "githelm_engine.main"
     ffi: Ffi {
-        symbols: ["githelm_engine_*", "githelm_dpapi_*", "githelm_crypto_box_*"]
+        symbols: ["githelm_engine_*", "githelm_dpapi_*", "githelm_crypto_box_*", "githelm_http_*"]
         common: Link { c_sources: ["c/sealed_box.c"] }
-        windows: Link { c_sources: ["c/dpapi_win.c"], libs: ["crypt32", "kernel32", "bcrypt"] }
-        linux: Link { c_sources: ["c/dpapi_stub.c"] }
-        macos: Link { c_sources: ["c/dpapi_stub.c"] }
+        windows: Link { c_sources: ["c/dpapi_win.c", "c/http_win.c"], libs: ["crypt32", "kernel32", "bcrypt", "winhttp"] }
+        linux: Link { c_sources: ["c/dpapi_stub.c", "c/http_unix.c"], libs: ["dl"] }
+        macos: Link { c_sources: ["c/dpapi_stub.c", "c/http_unix.c"] }
     }
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "yaml", source: .Blood }
         Dep { name: "cache", source: .Blood }
         Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "ratelimit", source: .Blood }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
     ]
 }

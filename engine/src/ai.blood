@@ -1,0 +1,366 @@
+namespace githelm_engine
+
+/// Status of one detected zero-key or API-key AI provider.
+@derive(std.Json, Eq, Show)
+pub struct AiProviderStatusModel {
+    pub id: str
+    pub label: str
+    pub available: bool
+    pub detail: str
+    pub kind: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DetectAiProvidersRequest {
+    pub has_github_token: bool = false
+    pub has_custom_key: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DetectAiProvidersResponse {
+    pub ok: bool
+    pub engine: str
+    pub providers: Vec<AiProviderStatusModel>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RunAiPromptRequest {
+    pub preferred: str = "auto"
+    pub prompt: str
+    pub github_token: Option<str> = .None
+    pub custom_api_key: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DiagnoseCiRequest {
+    pub owner: str
+    pub repo: str
+    pub workflow_name: str
+    pub branch: str
+    pub job_name: str
+    pub failed_steps: Vec<str> = []
+    pub log_excerpt: str = ""
+    pub preferred: str = "auto"
+    pub github_token: Option<str> = .None
+    pub custom_api_key: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RunAiPromptResponse {
+    pub ok: bool
+    pub engine: str
+    pub answer: str = ""
+    pub provider: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json)
+struct OpenAiChatMessage {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+struct OpenAiChatRequest {
+    model: str
+    messages: Vec<OpenAiChatMessage>
+    temperature: f64
+}
+
+@derive(std.Json)
+struct OllamaGenerateRequest {
+    model: str
+    prompt: str
+    stream: bool
+}
+
+priv fn probe_cli_version_blood(program: str) -> Option<str> needs { std.sys.Process } {
+    let candidates: Vec<str> = ["$program.cmd", "$program.exe", program.clone()]
+    for cand in candidates {
+        let cmd = std.sys.command(cand)
+        cmd.args = ["--version"]
+        let out_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if out_opt is .Some(out) {
+            let lines = out.stdout.lines()
+            let first = if lines.get_view(0) is .Some(l0) { l0.to_owned().trim() } else { "" }
+            return .Some(if first.is_empty() { "installed" } else { first })
+        }
+    }
+    .None
+}
+
+/// Detects local subscription CLIs (`claude`, `codex`, `agy`), GitHub Models, Ollama, and custom API key.
+pub fn detect_ai_providers_blood(
+    has_github_token: bool,
+    has_custom_key: bool,
+) -> Vec<AiProviderStatusModel> needs { std.sys.Process } {
+    let claude = probe_cli_version_blood("claude")
+    let codex = probe_cli_version_blood("codex")
+    let agy = probe_cli_version_blood("agy")
+    let ollama = probe_cli_version_blood("ollama")
+
+    [
+        AiProviderStatusModel {
+            id: "claude_cli",
+            label: "Claude Subscription (Local CLI)",
+            available: claude.is_some(),
+            detail: claude ?? "Install `claude` CLI to use your Claude subscription",
+            kind: "subscription_cli",
+        },
+        AiProviderStatusModel {
+            id: "codex_cli",
+            label: "OpenAI Codex Subscription (Local CLI)",
+            available: codex.is_some(),
+            detail: codex ?? "Install `codex` CLI to use your ChatGPT/Codex subscription",
+            kind: "subscription_cli",
+        },
+        AiProviderStatusModel {
+            id: "agy_cli",
+            label: "Google Antigravity Subscription (Local CLI)",
+            available: agy.is_some(),
+            detail: agy ?? "Install `agy` CLI to use your Antigravity subscription",
+            kind: "subscription_cli",
+        },
+        AiProviderStatusModel {
+            id: "github_models",
+            label: "GitHub Models (Included with GitHub Sign-In)",
+            available: has_github_token,
+            detail: if has_github_token {
+                "Ready via your active GitHub login (zero extra API keys)"
+            } else {
+                "Sign in to GitHub to unlock zero-key GitHub Models"
+            },
+            kind: "github_models",
+        },
+        AiProviderStatusModel {
+            id: "ollama",
+            label: "Ollama (100% Local & Offline)",
+            available: ollama.is_some(),
+            detail: ollama ?? "Not detected on PATH",
+            kind: "local",
+        },
+        AiProviderStatusModel {
+            id: "api_key",
+            label: "Custom OpenAI / Anthropic API Key",
+            available: has_custom_key,
+            detail: if has_custom_key {
+                "Custom key configured"
+            } else {
+                "Optional fallback in Settings"
+            },
+            kind: "api_key",
+        },
+    ]
+}
+
+priv fn invoke_cli_prompt_blood(program: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    let candidates: Vec<str> = ["$program.cmd", "$program.exe", program.clone()]
+    for cand in candidates {
+        let cmd = std.sys.command(cand)
+        cmd.args = args.clone()
+        let out_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if out_opt is .Some(out) {
+            let text = out.stdout.trim()
+            if !text.is_empty() {
+                return .Ok(text)
+            }
+        }
+    }
+    .Err("$program CLI did not return a response")
+}
+
+priv fn call_openai_compatible_blood(
+    url: str,
+    key_redacted: std.Redacted<str>,
+    model: str,
+    prompt: str,
+) -> Result<str, str> needs { NativeHttp } {
+    let key = key_redacted.expose().to_owned().trim()
+    let payload = std.json.encode(OpenAiChatRequest {
+        model: model.clone(),
+        messages: [
+            OpenAiChatMessage {
+                role: "system",
+                content: "You are GitHelm's plain-English assistant. Explain GitHub repositories, code changes, and failed checks clearly without dense CI/CD jargon, using concise bullet points.",
+            },
+            OpenAiChatMessage {
+                role: "user",
+                content: prompt.clone(),
+            },
+        ],
+        temperature: 0.2,
+    })
+    let headers = "Content-Type: application/json\r\nAuthorization: Bearer $key\r\n"
+    let body_bytes = std.bytes.of_str(payload)
+    let resp = http_call_blood("POST", url, headers, body_bytes.view_of(), 45000)
+    if resp.status == 0 {
+        return .Err(resp.error)
+    }
+    if !resp.ok {
+        return .Err("AI endpoint returned HTTP ${resp.status}")
+    }
+
+    let text = http_body_text(resp)
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let choices_opt = (try c.opt_field("choices")).ok() ?? Option.None
+    let .Some(choices) = choices_opt else { return .Err("Empty AI response") }
+    let first_opt = (try choices.index(0)).ok()
+    let .Some(first) = first_opt else { return .Err("Empty AI response") }
+    let msg_opt = (try first.opt_field("message")).ok() ?? Option.None
+    let .Some(msg) = msg_opt else { return .Err("Empty AI response") }
+    let content = c_str(msg, "content").trim()
+    if content.is_empty() {
+        .Err("Empty AI response")
+    } else {
+        .Ok(content)
+    }
+}
+
+priv fn call_github_models_blood(token_redacted: std.Redacted<str>, prompt: str) -> Result<str, str> needs { NativeHttp } {
+    call_openai_compatible_blood(
+        "https://models.inference.ai.azure.com/chat/completions",
+        token_redacted,
+        "gpt-4o-mini",
+        prompt,
+    )
+}
+
+priv fn call_ollama_blood(prompt: str) -> Result<str, str> needs { NativeHttp } {
+    let payload = std.json.encode(OllamaGenerateRequest {
+        model: "llama3.2",
+        prompt: prompt.clone(),
+        stream: false,
+    })
+    let headers = "Content-Type: application/json\r\n"
+    let body_bytes = std.bytes.of_str(payload)
+    let resp = http_call_blood("POST", "http://127.0.0.1:11434/api/generate", headers, body_bytes.view_of(), 45000)
+    if resp.status == 0 {
+        return .Err("Could not reach local Ollama on 127.0.0.1:11434: ${resp.error}")
+    }
+    let text = http_body_text(resp)
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let answer = c_str(c, "response").trim()
+    if answer.is_empty() {
+        .Err("Empty Ollama response")
+    } else {
+        .Ok(answer)
+    }
+}
+
+/// Runs the zero-key AI orchestrator with automatic fallback to GitHub Models.
+pub fn run_plain_english_ai_blood(req: RunAiPromptRequest) -> RunAiPromptResponse needs { std.sys.Process, NativeHttp } {
+    let has_tok = match req.github_token {
+        .Some(t) => !t.trim().is_empty()
+        .None => false
+    }
+    let has_key = !req.custom_api_key.trim().is_empty()
+    let providers = detect_ai_providers_blood(has_tok, has_key)
+
+    let chosen: Option<str> = if req.preferred != "auto" {
+        for p in providers {
+            if p.id == req.preferred && p.available {
+                break .Some(p.id.clone())
+            }
+        } else {
+            .None
+        }
+    } else {
+        for p in providers {
+            if p.available {
+                break .Some(p.id.clone())
+            }
+        } else {
+            .None
+        }
+    }
+
+    let .Some(pid) = chosen else {
+        return RunAiPromptResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            error: "No AI provider active. Sign in to GitHub (for free GitHub Models) or ensure `claude`, `codex`, `agy`, or `ollama` is installed.",
+        }
+    }
+
+    match pid {
+        "claude_cli" => {
+            if invoke_cli_prompt_blood("claude", ["-p", req.prompt.clone()]) is .Ok(ans) {
+                return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "Claude Subscription" }
+            }
+            if req.github_token is .Some(tok) {
+                match call_github_models_blood(std.Redacted.new(tok.clone()), req.prompt) {
+                    .Ok(ans) => return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "GitHub Models" }
+                    .Err(e) => return RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+                }
+            }
+            RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: "Claude CLI invocation failed." }
+        }
+        "codex_cli" => {
+            if invoke_cli_prompt_blood("codex", ["exec", "--skip-git-repo-check", req.prompt.clone()]) is .Ok(ans) {
+                return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "Codex Subscription" }
+            }
+            if req.github_token is .Some(tok) {
+                match call_github_models_blood(std.Redacted.new(tok.clone()), req.prompt) {
+                    .Ok(ans) => return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "GitHub Models" }
+                    .Err(e) => return RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+                }
+            }
+            RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: "Codex CLI invocation failed." }
+        }
+        "agy_cli" => {
+            if invoke_cli_prompt_blood("agy", ["prompt", req.prompt.clone()]) is .Ok(ans) {
+                return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "Antigravity Subscription" }
+            }
+            if req.github_token is .Some(tok) {
+                match call_github_models_blood(std.Redacted.new(tok.clone()), req.prompt) {
+                    .Ok(ans) => return RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "GitHub Models" }
+                    .Err(e) => return RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+                }
+            }
+            RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: "Antigravity CLI invocation failed; sign in to GitHub or pick another provider." }
+        }
+        "github_models" => {
+            let .Some(tok) = req.github_token else {
+                return RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: "GitHub sign-in required for GitHub Models." }
+            }
+            match call_github_models_blood(std.Redacted.new(tok.clone()), req.prompt) {
+                .Ok(ans) => RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "GitHub Models" }
+                .Err(e) => RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+            }
+        }
+        "ollama" => {
+            match call_ollama_blood(req.prompt) {
+                .Ok(ans) => RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "Local Ollama" }
+                .Err(e) => RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+            }
+        }
+        "api_key" => {
+            match call_openai_compatible_blood("https://api.openai.com/v1/chat/completions", std.Redacted.new(req.custom_api_key.clone()), "gpt-4o-mini", req.prompt) {
+                .Ok(ans) => RunAiPromptResponse { ok: true, engine: ENGINE_VERSION, answer: ans, provider: "Custom API Key" }
+                .Err(e) => RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: e }
+            }
+        }
+        _ => RunAiPromptResponse { ok: false, engine: ENGINE_VERSION, error: "Unsupported AI provider" }
+    }
+}
+
+/// Builds the structured CI failure diagnosis prompt and invokes Blood's AI orchestrator.
+pub fn diagnose_ci_failure_blood(req: DiagnoseCiRequest) -> RunAiPromptResponse needs { std.sys.Process, NativeHttp } {
+    let cap = if req.log_excerpt.len() > 6000 { req.log_excerpt.floor_char_boundary(6000) } else { req.log_excerpt.len() }
+    let clipped = req.log_excerpt[0..cap].clone()
+    let steps_block = if req.failed_steps.is_empty() {
+        "None reported"
+    } else {
+        std.text.join(req.failed_steps, "\n")
+    }
+    let prompt = "Diagnose this failed GitHub Actions CI job in ${req.owner}/${req.repo}.\nWorkflow: ${req.workflow_name}\nBranch: ${req.branch}\nJob: ${req.job_name}\nFailed steps:\n$steps_block\n\nReturn:\n1. **Root Cause** (1-2 sentences citing the exact failing error/file/command from the log)\n2. **Exact Fix** (concrete code/config/command change)\n3. **Verify Locally** (single command to confirm the fix)\n\nFailing log excerpt:\n```\n$clipped\n```"
+
+    run_plain_english_ai_blood(RunAiPromptRequest {
+        preferred: req.preferred.clone(),
+        prompt: prompt,
+        github_token: req.github_token.clone(),
+        custom_api_key: req.custom_api_key.clone(),
+    })
+}

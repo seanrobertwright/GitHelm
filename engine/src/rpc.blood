@@ -1,0 +1,65 @@
+namespace githelm_engine
+
+/// Dispatches a JSON-RPC 2.0 request frame (`{"jsonrpc":"2.0","id":...,"method":"...","params":...}`)
+/// through Blood's `pkg/jsonrpc` into the unified engine command router.
+pub fn dispatch_jsonrpc_blood(
+    raw_rpc: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, Dpapi, SealedBox, NativeHttp } {
+    let bytes = std.bytes.of_str(raw_rpc)
+    let out = std.bytes.Bytes.with_capacity(4096)
+
+    let req_view = match try jsonrpc.parse_request_view(bytes.view_of()) {
+        .Ok(rv) => rv
+        .Err(_) => {
+            jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.parse_error(), mut out)
+            return (try out.to_str()).ok() ?? "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+        }
+    }
+
+    let method = match try req_view.method_str() {
+        .Ok(m) => m
+        .Err(_) => {
+            jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.invalid_request(), mut out)
+            return (try out.to_str()).ok() ?? "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}"
+        }
+    }
+
+    let params_str = if req_view.has_params {
+        (try std.text.from_utf8_slice(req_view.params_raw)).ok() ?? "{}"
+    } else {
+        "{}"
+    }
+
+    let result_json = handle_engine_command(method, params_str) catch {
+        std.json.Bad { .. } => {
+            if req_view.id is .Some(idv) {
+                jsonrpc.encode_error_view_into(idv, jsonrpc.RpcError.invalid_params("invalid JSON params"), mut out)
+            } else {
+                jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.invalid_params("invalid JSON params"), mut out)
+            }
+            return (try out.to_str()).ok() ?? "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}"
+        }
+    }
+
+    // If the command returned an unknown-command envelope, surface standard JSON-RPC -32601.
+    if result_json.contains("\"unknown command '") {
+        if req_view.id is .Some(idv) {
+            jsonrpc.encode_error_view_into(idv, jsonrpc.RpcError.method_not_found_name(method), mut out)
+        } else {
+            jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.method_not_found_name(method), mut out)
+        }
+        return (try out.to_str()).ok() ?? "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
+    }
+
+    let resp_id: jsonrpc.Id = match req_view.id {
+        .Some(idv) => (try idv.to_id()).ok() ?? jsonrpc.Id.Null
+        .None => jsonrpc.Id.Null
+    }
+
+    let enc_res = try jsonrpc.encode_result_raw_into(resp_id, result_json, mut out)
+    if enc_res.is_err() {
+        out.clear()
+        jsonrpc.encode_error_into(jsonrpc.Id.Null, jsonrpc.RpcError.internal_error("failed encoding rpc result"), mut out)
+    }
+    (try out.to_str()).ok() ?? "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":null}"
+}

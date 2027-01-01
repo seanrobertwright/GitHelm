@@ -70,9 +70,38 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
+const BLOOD_DISPATCH_METHODS = new Set([
+  'blood_highlight_code',
+  'blood_render_side_by_side_diff',
+  'blood_parse_conflict_blocks',
+  'blood_render_markdown',
+  'blood_tokenize_ansi_log',
+  'blood_fuzzy_search',
+  'blood_palette_sync',
+  'blood_palette_query',
+  'blood_local_code_search',
+  'blood_symbol_search',
+  'list_ai_providers',
+  'ask_githelm_ai',
+  'diagnose_ci_failure',
+  'get_widget_layout',
+  'save_widget_layout',
+  'get_bootstrap_state',
+  'get_telemetry',
+  'detect_local_credentials',
+  'update_settings',
+  'get_git_it_hits',
+  'save_git_it_hit',
+  'delete_git_it_hit',
+  'check_for_updates',
+]);
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriRuntime()) {
     throw new Error(`Tauri runtime required for ${cmd}`);
+  }
+  if (BLOOD_DISPATCH_METHODS.has(cmd) || cmd.startsWith('blood:')) {
+    return invoke<T>('blood_dispatch', { method: cmd, params: args ?? {} });
   }
   return invoke<T>(cmd, args);
 }

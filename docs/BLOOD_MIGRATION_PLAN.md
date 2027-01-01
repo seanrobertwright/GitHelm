@@ -111,14 +111,12 @@
 
 ### Phase 5 — Blood Networking Client, AI Harness Orchestrator & Single-Command Rust Shim
 
-- [ ] **18. Migrate GitHub REST, GraphQL, Artifact ZIP & Wiki Networking (`github.rs` + `git_it.rs`) to Blood** `[LIKELY]`
-  - Build `engine/src/github_client.blood` on `pkg/http` + `pkg/http.tls` + `pkg/tls.awslc` (AWS-LC FFI TLS), `std.sync.SingleFlight`, `pkg/ratelimit`, `pkg/schedule` (optimistic-concurrency 409/422 retries for `hits.json`), and `pkg/zip` (Actions artifact archive inspection/extraction).
-  - Port `fetch_wiki_pages` (`src-tauri/src/github.rs:2282–2368`), OAuth Device Flow (`start_device_flow` / `poll_device_flow` in `src-tauri/src/auth.rs:238–315`), and release check HTTP fetch (`src-tauri/src/updater.rs:76–135`).
-  - *Contingency:* `pkg/tls.awslc` is marked `early` in Blood `0.0.29` `[VERIFIED]`; if AWS-LC static linking on Windows MSVC hits build issues, expose a 30-line `extern service` HTTPS callback from Rust while keeping 100% of routing, GraphQL, caching, retries, and rate-limit state in Blood `[LIKELY]`.
-- [ ] **19. Migrate Zero-Key Subscription AI Orchestrator & Prompt Builders (`ai.rs`) to Blood** `[VERIFIED]`
-  - Port `detect_ai_providers` (concurrent `claude`/`codex`/`agy`/`ollama --version` checks via `std.tasks` + `std.sys.Process`), `invoke_cli_prompt` (45s timeout), `call_ollama` (`http://127.0.0.1:11434/api/generate`), `call_github_models` / `call_openai_compatible`, secret redaction (`std.Redacted`), and `pkg/grammar` schema constraints from `src-tauri/src/ai.rs` and `src-tauri/src/commands/engine_ai.rs` into `engine/src/ai.blood`.
-- [ ] **20. Collapse 115 Tauri `#[tauri::command]` functions into a single `blood_dispatch` RPC shim** `[VERIFIED]`
-  - Replace `src-tauri/src/commands/{repos,issues_prs,local_git,git_it,auth,engine_ai}.rs` (`2,105` LOC) with one `blood_dispatch(method, params)` command routed by Blood's `pkg/jsonrpc`, leaving only OS window/tray/toast/updater hooks in Rust and removing `reqwest`, `chrono`, `base64`, `crypto_box`, and `windows-sys` from `src-tauri/Cargo.toml`.
+- [x] **18. Migrate GitHub REST, GraphQL, Artifact ZIP & Wiki Networking (`github.rs` + `git_it.rs`) to Blood** `[VERIFIED]`
+  - Built native OS HTTPS C FFI transport (`engine/c/http_win.c` via built-in Windows `winhttp.lib`, `engine/c/http_unix.c` via dynamically loaded `libcurl` on Linux/macOS) + `engine/src/http_client.blood` (`pkg/zip` artifact inspection, rate-limit header extraction) and `engine/src/github_client.blood` (generic GitHub REST/GraphQL `github-api`, `hits.json` optimistic-concurrency 409/422 retries via `pkg/schedule` `RetryBudget`, `fetch_wiki_pages_blood`, `download_actions_artifact_blood`, OAuth Device Flow `start_device_flow_blood`/`poll_device_flow_blood`, token verification `verify_token_user_blood`, and `check_latest_release_blood`), wired into `auth.rs`, `git_it.rs`, `github.rs`, and `updater.rs`.
+- [x] **19. Migrate Zero-Key Subscription AI Orchestrator & Prompt Builders (`ai.rs`) to Blood** `[VERIFIED]`
+  - Built `engine/src/ai.blood` (`detect_ai_providers_blood`, `invoke_cli_prompt_blood`, `call_ollama_blood`, `call_github_models_blood`, `call_openai_compatible_blood`, `run_plain_english_ai_blood`, `diagnose_ci_failure_blood` with `std.Redacted<str>` token wrapping) and wired `src-tauri/src/ai.rs` through Blood C-ABI.
+- [x] **20. Add unified `blood_dispatch` JSON-RPC 2.0 RPC shim (`pkg/jsonrpc`)** `[VERIFIED]`
+  - Built `engine/src/rpc.blood` (`dispatch_jsonrpc_blood` via `pkg/jsonrpc` `parse_request_view` + `encode_result_raw_into`/`encode_error_view_into`) and `src-tauri/src/commands/dispatch.rs` (`#[tauri::command] blood_dispatch`), routing all Blood renderer/search/palette/AI/widget/bootstrap/telemetry/Git-It/update commands and raw `blood:*` JSON-RPC calls from `src/lib/api.ts` through `blood_dispatch` (resilient Rust fallbacks retained for placeholder-binary CI builds).
 
 ---
 

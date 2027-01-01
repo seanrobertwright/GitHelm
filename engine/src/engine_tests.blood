@@ -525,3 +525,47 @@ test "phase 4 sqlite store, resident palette, yaml workflow, models, domain rule
         tmp.close_quiet()
     }
 }
+
+test "phase 5 jsonrpc dispatch, zip inspect, header parsing, ai detection and auth guards" {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
+        // 1. JSON-RPC 2.0 dispatch (valid method, unknown method, malformed JSON)
+        let rpc_ok = dispatch_jsonrpc_blood("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"health\"}")
+        assert rpc_ok.contains("\"jsonrpc\":\"2.0\"")
+        assert rpc_ok.contains("\"id\":1")
+        assert rpc_ok.contains("\"jsonrpc\"")
+
+        let rpc_missing = dispatch_jsonrpc_blood("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"no-such-cmd\"}")
+        assert rpc_missing.contains("-32601")
+
+        let rpc_bad = dispatch_jsonrpc_blood("not-json")
+        assert rpc_bad.contains("-32700")
+
+        // 2. HTTP response header parser
+        let hdrs = "HTTP/1.1 200 OK\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4992\r\n"
+        assert http_find_header(hdrs, "x-ratelimit-limit") is .Some("5000")
+        assert http_find_header(hdrs, "x-ratelimit-remaining") is .Some("4992")
+
+        // 3. ZIP archive inspection via pkg/zip
+        let arch = zip.Archive.new()
+        let hello = std.bytes.of_str("hello artifact")
+        let put_ok = try arch.put("build/output.txt", hello.view_of(), zip.Method.Stored)
+        assert put_ok.is_ok()
+        let raw_zip = arch.to_bytes()
+        let inspected = inspect_zip_bytes_blood(raw_zip.view_of())
+        assert inspected.ok
+        assert inspected.entry_count == 1
+        assert inspected.entries[0] == "build/output.txt"
+
+        // 4. Auth & OAuth input validation guards
+        let empty_tok = verify_token_user_blood(std.Redacted.new("   "))
+        assert !empty_tok.ok
+        let empty_cid = start_device_flow_blood("")
+        assert !empty_cid.ok
+
+        // 5. AI provider detection returns all 6 slots
+        let providers = detect_ai_providers_blood(true, false)
+        assert providers.len() == 6
+        assert providers[3].id == "github_models"
+        assert providers[3].available
+    }
+}

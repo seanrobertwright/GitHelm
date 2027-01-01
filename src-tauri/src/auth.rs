@@ -254,6 +254,9 @@ pub fn read_windows_git_it_config() -> Option<(String, String, Option<String>)> 
 }
 
 pub async fn verify_token_user(token: &str) -> Result<Account, String> {
+    if let Some(res) = blood_engine::verify_token_user_with_blood(token).await {
+        return res;
+    }
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return Err("Token cannot be empty.".to_string());
@@ -299,6 +302,9 @@ pub async fn verify_token_user(token: &str) -> Result<Account, String> {
 }
 
 pub async fn start_device_flow(client_id: &str) -> Result<DeviceFlowStart, String> {
+    if let Some(res) = blood_engine::start_device_flow_with_blood(client_id).await {
+        return res;
+    }
     let cid = client_id.trim();
     if cid.is_empty() {
         return Err("Set an OAuth App Client ID in Settings first.".to_string());
@@ -339,6 +345,9 @@ pub async fn start_device_flow(client_id: &str) -> Result<DeviceFlowStart, Strin
 }
 
 pub async fn poll_device_flow(client_id: &str, device_code: &str) -> Result<Option<Account>, String> {
+    if let Some(res) = blood_engine::poll_device_flow_with_blood(client_id, device_code).await {
+        return res;
+    }
     let client = Client::builder()
         .user_agent("GitHelm/0.1.0")
         .build()

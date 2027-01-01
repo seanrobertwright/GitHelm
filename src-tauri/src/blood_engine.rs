@@ -1,9 +1,10 @@
 use crate::models::{
-    Account, BatchRepoOpResult, DiffStatsReport, GitItDocument, GitItHit, LocalCodeSearchHit,
-    LocalCodeSearchResponse, LocalCommitItem, LocalDiffHunk, LocalFileChange,
-    LocalRebaseCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry, LocalSymbolHit,
-    LocalSymbolSearchResponse, LocalTagItem, LocalWorktreeItem, RebasePlanEntry, ReleaseItem,
-    SearchCandidate, SearchHit, SearchResponse, SecurityAlertItem, WorkflowDispatchSchema,
+    Account, AiProviderStatus, BatchRepoOpResult, DeviceFlowStart, DiffStatsReport, GitItDocument,
+    GitItHit, LocalCodeSearchHit, LocalCodeSearchResponse, LocalCommitItem, LocalDiffHunk,
+    LocalFileChange, LocalRebaseCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
+    LocalSymbolHit, LocalSymbolSearchResponse, LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
+    ReleaseItem, SearchCandidate, SearchHit, SearchResponse, SecurityAlertItem, WikiPage,
+    WorkflowDispatchSchema,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -1893,6 +1894,335 @@ pub fn seal_github_secret_with_blood(
     let parsed = serde_json::from_str::<BloodSealSecretResponse>(&raw).ok()?;
     if parsed.ok {
         Some(Ok(parsed.encrypted_value))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+// ==================== Phase 5: Blood HTTPS, GitHub/Git-It/OAuth/Updater, AI Orchestrator & JSON-RPC ====================
+
+#[derive(Debug, Deserialize)]
+struct BloodVerifyTokenResponse {
+    pub ok: bool,
+    pub account: Option<BloodVaultAccount>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodDeviceFlowStartResponse {
+    pub ok: bool,
+    pub flow: Option<DeviceFlowStart>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodDeviceFlowPollResponse {
+    pub ok: bool,
+    pub pending: bool,
+    pub account: Option<BloodVaultAccount>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodCheckUpdatesResponse {
+    pub ok: bool,
+    pub result: Option<crate::updater::UpdateCheckResult>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodGitItRemoteFetchResponse {
+    pub ok: bool,
+    pub doc: Option<GitItDocument>,
+    pub sha: Option<String>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodGitItRemoteMutateResponse {
+    pub ok: bool,
+    pub doc: Option<GitItDocument>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodFetchWikiResponse {
+    pub ok: bool,
+    pub pages: Vec<WikiPage>,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodDownloadArtifactResponse {
+    pub ok: bool,
+    pub saved_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodDetectAiProvidersResponse {
+    pub ok: bool,
+    pub providers: Vec<AiProviderStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodRunAiResponse {
+    pub ok: bool,
+    pub answer: String,
+    pub provider: String,
+    pub error: String,
+}
+
+pub async fn dispatch_jsonrpc_with_blood(
+    method: &str,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let envelope = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params,
+    });
+    let payload = serde_json::to_string(&envelope).map_err(|e| e.to_string())?;
+    let raw = invoke_blood_serve("jsonrpc", &payload).await?;
+    let resp: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if let Some(err) = resp.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("JSON-RPC error")
+            .to_string();
+        return Err(msg);
+    }
+    Ok(resp.get("result").cloned().unwrap_or(serde_json::Value::Null))
+}
+
+pub async fn verify_token_user_with_blood(token: &str) -> Option<Result<Account, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({ "token": token })).ok()?;
+    let raw = invoke_blood_serve("verify-token", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodVerifyTokenResponse>(&raw).ok()?;
+    if parsed.ok {
+        let acc = parsed.account?;
+        Some(Ok(Account {
+            login: acc.login,
+            name: acc.name,
+            avatar_url: acc.avatar_url,
+            html_url: acc.html_url,
+            auth_source: acc.auth_source,
+            token: acc.token,
+        }))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn start_device_flow_with_blood(
+    client_id: &str,
+) -> Option<Result<DeviceFlowStart, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({ "client_id": client_id })).ok()?;
+    let raw = invoke_blood_serve("oauth-device-start", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodDeviceFlowStartResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.flow?))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn poll_device_flow_with_blood(
+    client_id: &str,
+    device_code: &str,
+) -> Option<Result<Option<Account>, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "client_id": client_id,
+        "device_code": device_code,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("oauth-device-poll", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodDeviceFlowPollResponse>(&raw).ok()?;
+    if parsed.ok {
+        if parsed.pending {
+            Some(Ok(None))
+        } else if let Some(acc) = parsed.account {
+            Some(Ok(Some(Account {
+                login: acc.login,
+                name: acc.name,
+                avatar_url: acc.avatar_url,
+                html_url: acc.html_url,
+                auth_source: acc.auth_source,
+                token: acc.token,
+            })))
+        } else {
+            Some(Ok(None))
+        }
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn check_latest_release_with_blood(
+    current_version: &str,
+    token: Option<&str>,
+    in_app_ready: bool,
+) -> Option<Result<crate::updater::UpdateCheckResult, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "current_version": current_version,
+        "token": token,
+        "in_app_ready": in_app_ready,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("check-updates", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodCheckUpdatesResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.result?))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn gitit_remote_fetch_with_blood(
+    owner: &str,
+    repo: &str,
+    token: &str,
+) -> Option<Result<(GitItDocument, Option<String>), String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "owner": owner,
+        "repo": repo,
+        "token": token,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("gitit-remote-fetch", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodGitItRemoteFetchResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok((parsed.doc?, parsed.sha)))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn gitit_remote_upsert_with_blood(
+    owner: &str,
+    repo: &str,
+    token: &str,
+    incoming: &GitItHit,
+    now_iso: &str,
+) -> Option<Result<GitItDocument, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "owner": owner,
+        "repo": repo,
+        "token": token,
+        "incoming": incoming,
+        "now_iso": now_iso,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("gitit-remote-upsert", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodGitItRemoteMutateResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.doc?))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn gitit_remote_remove_with_blood(
+    owner: &str,
+    repo: &str,
+    token: &str,
+    full_name: &str,
+) -> Option<Result<GitItDocument, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "owner": owner,
+        "repo": repo,
+        "token": token,
+        "full_name": full_name,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("gitit-remote-remove", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodGitItRemoteMutateResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.doc?))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn fetch_wiki_pages_with_blood(
+    owner: &str,
+    repo: &str,
+    token: Option<&str>,
+) -> Option<Result<Vec<WikiPage>, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "owner": owner,
+        "repo": repo,
+        "token": token,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("fetch-wiki", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodFetchWikiResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.pages))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn download_actions_artifact_with_blood(
+    owner: &str,
+    repo: &str,
+    artifact_id: u64,
+    artifact_name: &str,
+    token: &str,
+    downloads_dir: &str,
+) -> Option<Result<String, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "owner": owner,
+        "repo": repo,
+        "artifact_id": artifact_id,
+        "artifact_name": artifact_name,
+        "token": token,
+        "downloads_dir": downloads_dir,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("download-artifact", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodDownloadArtifactResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.saved_path))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn detect_ai_providers_with_blood(
+    has_github_token: bool,
+    has_custom_key: bool,
+) -> Option<Vec<AiProviderStatus>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "has_github_token": has_github_token,
+        "has_custom_key": has_custom_key,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("ai-detect-providers", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodDetectAiProvidersResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.providers) } else { None }
+}
+
+pub async fn run_plain_english_ai_with_blood(
+    preferred: &str,
+    prompt: &str,
+    github_token: Option<&str>,
+    custom_api_key: &str,
+) -> Option<Result<(String, String), String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "preferred": preferred,
+        "prompt": prompt,
+        "github_token": github_token,
+        "custom_api_key": custom_api_key,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("ai-ask", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodRunAiResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok((parsed.answer, parsed.provider)))
     } else {
         Some(Err(parsed.error))
     }
