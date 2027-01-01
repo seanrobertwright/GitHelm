@@ -118,8 +118,29 @@ priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
     } else if rest.starts_with("type ") {
         let name = read_ident_at(rest, 5)
         if !name.is_empty() { return .Some(("type", name)) }
+    } else if rest.starts_with("service ") {
+        let name = read_ident_at(rest, 8)
+        if !name.is_empty() { return .Some(("service", name)) }
+    } else if rest.starts_with("layer ") {
+        let name = read_ident_at(rest, 6)
+        if !name.is_empty() { return .Some(("layer", name)) }
+    } else if rest.starts_with("const ") {
+        let name = read_ident_at(rest, 6)
+        if !name.is_empty() { return .Some(("const", name)) }
+    } else if rest.starts_with("mod ") {
+        let name = read_ident_at(rest, 4)
+        if !name.is_empty() { return .Some(("mod", name)) }
     }
     .None
+}
+
+priv fn symbol_match_rank(name: str, needle: str) -> u64 {
+    if needle.is_empty() { return 1 }
+    let lo = std.text.ascii_lower_str(name)
+    if lo == needle { return 300 }
+    if lo.starts_with(needle) { return 200 }
+    if lo.contains(needle) { return 100 }
+    0
 }
 
 priv struct SymCfg {
@@ -163,12 +184,18 @@ priv fn walk_symbol_dir(
     dir: str,
     scope: GrepScope,
     cfg: SymCfg,
+    ignore_pats: Vec<str>,
     depth: u64,
     mut files_scanned: u64,
     mut hits: Vec<SymbolHit>,
 ) needs { std.sys.Fs } {
     if depth > cfg.max_depth || hits.len() >= cfg.cap {
         return
+    }
+    let active_pats = if depth == 0 {
+        load_gitignore_patterns(dir)
+    } else {
+        ignore_pats.clone()
     }
     let entries_opt = (try std.sys.Fs.list(dir)).ok()
     let .Some(entries) = entries_opt else { return }
@@ -182,10 +209,15 @@ priv fn walk_symbol_dir(
                 continue
             }
             let child = std.path.join(dir, entry.name)
+            let child_rel = grep_rel_path(scope.repo_path, child)
+            if matches_gitignore_patterns(entry.name, child_rel, active_pats) {
+                continue
+            }
             let next_scope = GrepScope {
                 repo_name: scope.repo_name.clone(),
                 repo_path: scope.repo_path.clone(),
             }
+            let next_pats = active_pats.clone()
             if depth == 0 {
                 let git_head = std.path.join(std.path.join(child, ".git"), "HEAD")
                 let is_repo = (try std.sys.Fs.exists(git_head)).ok() ?? false
@@ -194,18 +226,22 @@ priv fn walk_symbol_dir(
                         repo_name: entry.name.clone(),
                         repo_path: child.clone(),
                     }
+                    next_pats = load_gitignore_patterns(child)
                 }
             }
-            walk_symbol_dir(child, next_scope, cfg, depth + 1, mut files_scanned, mut hits)
+            walk_symbol_dir(child, next_scope, cfg, next_pats, depth + 1, mut files_scanned, mut hits)
         } else if entry.kind is .File {
             if !is_symbol_source_file(entry.name) {
                 continue
             }
             let full = std.path.join(dir, entry.name)
+            let rel = grep_rel_path(scope.repo_path, full)
+            if matches_gitignore_patterns(entry.name, rel, active_pats) {
+                continue
+            }
             let text_opt = (try std.sys.Fs.read_text(full)).ok()
             if text_opt is .Some(text) {
                 files_scanned += 1
-                let rel = grep_rel_path(scope.repo_path, full)
                 scan_file_symbols(scope, rel, text, cfg, mut hits)
             }
         }
@@ -230,7 +266,15 @@ pub fn run_symbol_search(req: SymbolQuery) -> SymbolResponse needs { std.sys.Fs 
             repo_name: grep_basename(root),
             repo_path: root.clone(),
         }
-        walk_symbol_dir(root, scope, cfg, 0, mut files_scanned, mut hits)
+        walk_symbol_dir(root, scope, cfg, [], 0, mut files_scanned, mut hits)
+    }
+
+    let q_sort = cfg.needle.clone()
+    hits.sort_by { a, b =>
+        let ra = symbol_match_rank(a.name, q_sort)
+        let rb = symbol_match_rank(b.name, q_sort)
+        let primary = rb.cmp(ra)
+        if primary is .Equal { a.name.cmp(b.name) } else { primary }
     }
 
     SymbolResponse {

@@ -1,0 +1,354 @@
+namespace githelm_engine
+
+/// Fully hydrated local repository status built natively in Blood.
+@derive(std.Json, Eq, Show)
+pub struct HydratedRepoStatus {
+    pub name: str
+    pub path: str
+    pub branch: str
+    pub detached: bool
+    pub remote_full_name: Option<str>
+    pub ahead: u64
+    pub behind: u64
+    pub changed_files: Vec<ParsedFileChange>
+    pub last_commit_summary: str
+}
+
+/// Response for `githelm-engine hydrate-workspace`.
+@derive(std.Json, Eq, Show)
+pub struct HydratedWorkspaceResponse {
+    pub ok: bool
+    pub engine: str
+    pub repos: Vec<HydratedRepoStatus>
+}
+
+/// Input payload for `githelm-engine batch-fetch`.
+@derive(std.Json, Eq, Show)
+pub struct BatchFetchQuery {
+    pub repo_paths: Vec<str>
+}
+
+/// One repo's outcome from concurrent `git fetch --all --prune`.
+@derive(std.Json, Eq, Show)
+pub struct BloodBatchRepoResult {
+    pub target: str
+    pub ok: bool
+    pub message: str
+    pub elapsed_ms: f64
+}
+
+/// Response for `githelm-engine batch-fetch`.
+@derive(std.Json, Eq, Show)
+pub struct BatchFetchResponse {
+    pub ok: bool
+    pub engine: str
+    pub results: Vec<BloodBatchRepoResult>
+}
+
+/// Generic Git mutation/query command executed natively by Blood via `std.sys.Process`.
+@derive(std.Json, Eq, Show)
+pub struct GitActionRequest {
+    pub repo_path: str
+    pub args: Vec<str>
+    pub stdin_data: Option<str> = .None
+}
+
+/// Response for `githelm-engine git-action`.
+@derive(std.Json, Eq, Show)
+pub struct GitActionResponse {
+    pub ok: bool
+    pub engine: str
+    pub stdout: str
+    pub stderr: str
+    pub exit_code: u64
+}
+
+priv fn build_git_cmd(repo_path: str, git_args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    let full_args: Vec<str> = []
+    if !repo_path.trim().is_empty() {
+        full_args.push("-C")
+        full_args.push(repo_path.clone())
+    }
+    for a in git_args {
+        full_args.push(a.clone())
+    }
+    std.sys.Command {
+        args: full_args,
+        ..cmd
+    }
+}
+
+priv fn output_is_success(out: std.sys.Output) -> bool {
+    out.status is .Code { code: 0 }
+}
+
+priv fn output_exit_code(out: std.sys.Output) -> u64 {
+    match out.status {
+        .Code { code } => code.to_u64()
+        .Signal { number } => 128 + number.to_u64()
+        .Unknown => 1
+    }
+}
+
+priv fn resolve_git_config_path(repo_path: str) -> str needs { std.sys.Fs } {
+    let dot_git = std.path.join(repo_path, ".git")
+    let direct_cfg = std.path.join(dot_git, "config")
+    if (try std.sys.Fs.exists(direct_cfg)).ok() ?? false {
+        return direct_cfg
+    }
+    // Worktree `.git` file points to `gitdir: <path>`
+    if (try std.sys.Fs.read_text(dot_git)).ok() is .Some(ptr_raw) {
+        let t = ptr_raw.trim()
+        if t.starts_with("gitdir:") {
+            let gd = t[7..t.len()].trim()
+            let resolved = if gd.starts_with("/") || (gd.len() >= 2 && gd.byte(1) == ':') {
+                gd
+            } else {
+                std.path.join(repo_path, gd)
+            }
+            let wt_cfg = std.path.join(resolved, "config")
+            if (try std.sys.Fs.exists(wt_cfg)).ok() ?? false {
+                return wt_cfg
+            }
+        }
+    }
+    direct_cfg
+}
+
+/// Discovers local repositories, reads `.git/config` directly for GitHub remotes,
+/// and runs `git status` + `git log -1` concurrently across all repos via `std.sys.run_batch`.
+pub fn hydrate_workspace_repos_blood(
+    roots: Vec<str>,
+) -> HydratedWorkspaceResponse needs { std.sys.Fs, std.sys.Process } {
+    let scanned = scan_workspace_roots(roots)
+    let discovered = scanned.repos
+    let n = discovered.len()
+    if n == 0 {
+        return HydratedWorkspaceResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            repos: [],
+        }
+    }
+
+    let status_cmds: Vec<std.sys.Command> = []
+    let log_cmds: Vec<std.sys.Command> = []
+    for i in 0..n {
+        let rp = discovered[i].path.clone()
+        status_cmds.push(build_git_cmd(rp, ["status", "--porcelain=v1", "-b"]))
+        log_cmds.push(build_git_cmd(rp, ["log", "-1", "--pretty=%s"]))
+    }
+
+    let status_outs = (try std.sys.run_batch(status_cmds, 8)).ok() ?? []
+    let log_outs = (try std.sys.run_batch(log_cmds, 8)).ok() ?? []
+
+    let repos: Vec<HydratedRepoStatus> = []
+    for i in 0..n {
+        let d = discovered[i].clone()
+        let status_raw = if status_outs.get_view(i) is .Some(o) {
+            if output_is_success(o.to_owned()) { o.to_owned().stdout } else { "" }
+        } else {
+            ""
+        }
+        let parsed_st = parse_porcelain_status_blood(status_raw)
+
+        let cfg_path = resolve_git_config_path(d.path)
+        let remote_full_name: Option<str> = if (try std.sys.Fs.read_text(cfg_path)).ok() is .Some(cfg_txt) {
+            if parse_origin_url_from_git_config_blood(cfg_txt) is .Some(origin_url) {
+                parse_github_full_name_from_remote_blood(origin_url)
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+
+        let last_commit = if log_outs.get_view(i) is .Some(o) {
+            if output_is_success(o.to_owned()) { o.to_owned().stdout.trim() } else { "" }
+        } else {
+            ""
+        }
+
+        repos.push(HydratedRepoStatus {
+            name: d.name,
+            path: d.path,
+            branch: d.branch,
+            detached: d.detached,
+            remote_full_name,
+            ahead: parsed_st.ahead,
+            behind: parsed_st.behind,
+            changed_files: parsed_st.files,
+            last_commit_summary: last_commit,
+        })
+    }
+
+    // Sort dirty or unpushed active workspaces to the top, then alphabetical
+    repos.sort_by { a, b =>
+        let a_active = !a.changed_files.is_empty() || a.ahead > 0
+        let b_active = !b.changed_files.is_empty() || b.ahead > 0
+        if a_active != b_active {
+            if a_active { .Less } else { .Greater }
+        } else {
+            std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name))
+        }
+    }
+
+    HydratedWorkspaceResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        repos,
+    }
+}
+
+/// Runs `git fetch --all --prune` concurrently across all requested repos via `std.sys.run_batch`.
+pub fn batch_fetch_repos_blood(
+    repo_paths: Vec<str>,
+) -> BatchFetchResponse needs { std.sys.Process } {
+    let n = repo_paths.len()
+    if n == 0 {
+        return BatchFetchResponse {
+            ok: true,
+            engine: ENGINE_VERSION,
+            results: [],
+        }
+    }
+
+    let cmds: Vec<std.sys.Command> = []
+    for i in 0..n {
+        cmds.push(build_git_cmd(repo_paths[i].clone(), ["fetch", "--all", "--prune"]))
+    }
+
+    let outs = (try std.sys.run_batch(cmds, 8)).ok() ?? []
+    let results: Vec<BloodBatchRepoResult> = []
+
+    for i in 0..n {
+        let target = repo_paths[i].clone()
+        if outs.get_view(i) is .Some(ov) {
+            let out = ov.to_owned()
+            let ms = out.elapsed_ms.to_f64()
+            if output_is_success(out) {
+                let trimmed = out.stdout.trim()
+                let msg = if trimmed.is_empty() {
+                    "Fetched all remotes"
+                } else {
+                    let preview: Vec<str> = []
+                    for line in trimmed.lines() {
+                        if preview.len() >= 3 {
+                            break
+                        }
+                        preview.push(line.clone())
+                    }
+                    std.text.join(preview, " | ")
+                }
+                results.push(BloodBatchRepoResult {
+                    target,
+                    ok: true,
+                    message: msg,
+                    elapsed_ms: ms,
+                })
+            } else {
+                let err_txt = out.stderr.trim()
+                let msg = if !err_txt.is_empty() { err_txt } else { out.stdout.trim() }
+                results.push(BloodBatchRepoResult {
+                    target,
+                    ok: false,
+                    message: if msg.is_empty() { "git fetch failed" } else { msg },
+                    elapsed_ms: ms,
+                })
+            }
+        } else {
+            results.push(BloodBatchRepoResult {
+                target,
+                ok: false,
+                message: "git fetch did not return output",
+                elapsed_ms: 0.0,
+            })
+        }
+    }
+
+    BatchFetchResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        results,
+    }
+}
+
+/// Runs a single Git command natively in Blood (supporting optional piped stdin for `git apply`).
+pub fn run_git_action_blood(
+    req: GitActionRequest,
+) -> GitActionResponse needs { std.sys.Process } {
+    let cmd = build_git_cmd(req.repo_path, req.args)
+
+    if req.stdin_data is .Some(data) {
+        let child_res = try std.sys.spawn_stdin(cmd)
+        match move child_res {
+            .Ok(child) => {
+                let c = move child
+                let bytes = std.bytes.of_str(data)
+                let write_res = try c.write_all(bytes.view_of())
+                c.close_stdin()
+                if write_res.is_err() {
+                    c.abort()
+                    return GitActionResponse {
+                        ok: false,
+                        engine: ENGINE_VERSION,
+                        stdout: "",
+                        stderr: "failed writing stdin to git",
+                        exit_code: 1,
+                    }
+                }
+                let close_res = try c.close()
+                match close_res {
+                    .Ok(out) => {
+                        return GitActionResponse {
+                            ok: output_is_success(out.clone()),
+                            engine: ENGINE_VERSION,
+                            stdout: out.stdout,
+                            stderr: out.stderr,
+                            exit_code: output_exit_code(out),
+                        }
+                    }
+                    .Err(_) => {
+                        return GitActionResponse {
+                            ok: false,
+                            engine: ENGINE_VERSION,
+                            stdout: "",
+                            stderr: "git process close failed",
+                            exit_code: 1,
+                        }
+                    }
+                }
+            }
+            .Err(_) => {
+                return GitActionResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    stdout: "",
+                    stderr: "git failed to spawn with stdin",
+                    exit_code: 1,
+                }
+            }
+        }
+    }
+
+    let outs = (try std.sys.run_batch([cmd], 1)).ok() ?? []
+    if outs.get_view(0) is .Some(ov) {
+        let out = ov.to_owned()
+        GitActionResponse {
+            ok: output_is_success(out),
+            engine: ENGINE_VERSION,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: output_exit_code(out),
+        }
+    } else {
+        GitActionResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            stdout: "",
+            stderr: "git command failed to start",
+            exit_code: 1,
+        }
+    }
+}

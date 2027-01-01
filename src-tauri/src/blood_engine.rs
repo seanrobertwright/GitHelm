@@ -1,6 +1,8 @@
 use crate::models::{
-    DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse, LocalDiffHunk, LocalFileChange,
-    LocalSymbolHit, LocalSymbolSearchResponse, SearchCandidate, SearchHit, SearchResponse,
+    BatchRepoOpResult, DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse,
+    LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalRebaseCommitItem, LocalRemoteItem,
+    LocalRepoStatus, LocalStashEntry, LocalSymbolHit, LocalSymbolSearchResponse, LocalTagItem,
+    LocalWorktreeItem, RebasePlanEntry, SearchCandidate, SearchHit, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -355,6 +357,68 @@ struct BloodSemverCompareResult {
     pub is_newer: bool,
 }
 
+#[derive(Debug, Deserialize)]
+struct BloodParsedStashesResponse {
+    pub ok: bool,
+    pub stashes: Vec<LocalStashEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedCommitsResponse {
+    pub ok: bool,
+    pub commits: Vec<LocalCommitItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedTagsResponse {
+    pub ok: bool,
+    pub tags: Vec<LocalTagItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedWorktreesResponse {
+    pub ok: bool,
+    pub worktrees: Vec<LocalWorktreeItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedRemotesResponse {
+    pub ok: bool,
+    pub remotes: Vec<LocalRemoteItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodParsedRebaseCommitsResponse {
+    pub ok: bool,
+    pub commits: Vec<LocalRebaseCommitItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodFormatRebaseTodoResponse {
+    pub ok: bool,
+    pub todo: String,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodHydratedWorkspaceResponse {
+    pub ok: bool,
+    pub repos: Vec<LocalRepoStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodBatchFetchResponse {
+    pub ok: bool,
+    pub results: Vec<BatchRepoOpResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodGitActionResponse {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 static CACHED_HEALTH: OnceLock<Mutex<Option<BloodHealthReport>>> = OnceLock::new();
 
 pub async fn get_engine_health() -> Option<BloodHealthReport> {
@@ -460,6 +524,133 @@ pub async fn is_newer_semver_with_blood(current: &str, latest: &str) -> Option<b
         Some(parsed.is_newer)
     } else {
         None
+    }
+}
+
+pub async fn parse_stash_list_with_blood(raw: &str) -> Vec<LocalStashEntry> {
+    if let Ok(resp) = invoke_blood_serve("parse-stashes", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedStashesResponse>(&resp) {
+            if parsed.ok {
+                return parsed.stashes;
+            }
+        }
+    }
+    crate::local_git::parse_stash_list(raw)
+}
+
+pub async fn parse_local_commit_log_with_blood(raw: &str) -> Vec<LocalCommitItem> {
+    if let Ok(resp) = invoke_blood_serve("parse-commits", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedCommitsResponse>(&resp) {
+            if parsed.ok {
+                return parsed.commits;
+            }
+        }
+    }
+    crate::local_git::parse_local_commit_log(raw)
+}
+
+pub async fn parse_local_tag_list_with_blood(raw: &str) -> Vec<LocalTagItem> {
+    if let Ok(resp) = invoke_blood_serve("parse-tags", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedTagsResponse>(&resp) {
+            if parsed.ok {
+                return parsed.tags;
+            }
+        }
+    }
+    crate::local_git::parse_local_tag_list(raw)
+}
+
+pub async fn parse_worktree_porcelain_with_blood(raw: &str) -> Vec<LocalWorktreeItem> {
+    if let Ok(resp) = invoke_blood_serve("parse-worktrees", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedWorktreesResponse>(&resp) {
+            if parsed.ok {
+                return parsed.worktrees;
+            }
+        }
+    }
+    crate::local_git::parse_worktree_porcelain(raw)
+}
+
+pub async fn parse_remote_list_with_blood(raw: &str) -> Vec<LocalRemoteItem> {
+    if let Ok(resp) = invoke_blood_serve("parse-remotes", raw).await {
+        if let Ok(parsed) = serde_json::from_str::<BloodParsedRemotesResponse>(&resp) {
+            if parsed.ok {
+                return parsed.remotes;
+            }
+        }
+    }
+    crate::local_git::parse_remote_list(raw)
+}
+
+pub async fn parse_rebase_commits_with_blood(raw: &str) -> Option<Vec<LocalRebaseCommitItem>> {
+    let resp = invoke_blood_serve("parse-rebase-commits", raw).await.ok()?;
+    let parsed = serde_json::from_str::<BloodParsedRebaseCommitsResponse>(&resp).ok()?;
+    if parsed.ok {
+        Some(parsed.commits)
+    } else {
+        None
+    }
+}
+
+pub async fn format_rebase_todo_with_blood(entries: &[RebasePlanEntry]) -> Result<String, String> {
+    if let Ok(payload) = serde_json::to_string(&serde_json::json!({ "entries": entries })) {
+        if let Ok(resp) = invoke_blood_serve("format-rebase-todo", &payload).await {
+            if let Ok(parsed) = serde_json::from_str::<BloodFormatRebaseTodoResponse>(&resp) {
+                return if parsed.ok {
+                    Ok(parsed.todo)
+                } else {
+                    Err(parsed.error)
+                };
+            }
+        }
+    }
+    crate::local_git::format_rebase_todo(entries)
+}
+
+pub async fn hydrate_workspace_with_blood(
+    roots: &[String],
+) -> Option<(Vec<LocalRepoStatus>, f64)> {
+    let started = Instant::now();
+    let payload = serde_json::to_string(&serde_json::json!({ "roots": roots })).ok()?;
+    let resp = invoke_blood_serve("hydrate-workspace", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodHydratedWorkspaceResponse>(&resp).ok()?;
+    if parsed.ok {
+        Some((parsed.repos, started.elapsed().as_secs_f64() * 1000.0))
+    } else {
+        None
+    }
+}
+
+pub async fn batch_fetch_with_blood(repo_paths: &[String]) -> Option<Vec<BatchRepoOpResult>> {
+    let payload = serde_json::to_string(&serde_json::json!({ "repo_paths": repo_paths })).ok()?;
+    let resp = invoke_blood_serve("batch-fetch", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodBatchFetchResponse>(&resp).ok()?;
+    if parsed.ok {
+        Some(parsed.results)
+    } else {
+        None
+    }
+}
+
+pub async fn run_git_action_with_blood(
+    repo_path: &str,
+    args: &[&str],
+    stdin_data: Option<&str>,
+) -> Option<Result<String, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "repo_path": repo_path,
+        "args": args,
+        "stdin_data": stdin_data,
+    }))
+    .ok()?;
+    let resp = invoke_blood_serve("git-action", &payload).await.ok()?;
+    let parsed = serde_json::from_str::<BloodGitActionResponse>(&resp).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.stdout))
+    } else {
+        let stderr = parsed.stderr.trim().to_string();
+        let stdout = parsed.stdout.trim().to_string();
+        Some(Err(if !stderr.is_empty() { stderr } else { stdout }))
     }
 }
 

@@ -68,20 +68,16 @@
 
 ### Phase 2 — Full Local Git Engine, Native Rebase Editor & Live Workspace Indexer
 
-- [ ] **4. Migrate all remaining Git porcelain/log parsers out of `src-tauri/src/local_git.rs`** `[VERIFIED]`
-  - Port `parse_github_full_name_from_remote`, `parse_stash_list`, `parse_local_commit_log`, `parse_local_tag_list`, `parse_worktree_porcelain`, `parse_remote_list`, and `parse_rebase_commits` into `engine/src/git_parse.blood`.
-- [ ] **5. Consolidate interactive rebase validation & replace POSIX `sh`/`cp` scripts with native Blood** `[VERIFIED]`
-  - Unify `src/lib/rebasePlan.ts` (`validateRebaseDraft`, `toRebasePlanEntries`) and `format_rebase_todo` (`src-tauri/src/local_git.rs:862–905`) inside `engine/src/git_rebase.blood`.
-  - Replace the temporary `#!/bin/sh` + `cp` `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR` script generator in `start_interactive_rebase` (`src-tauri/src/local_git.rs:1018–1140`) with a native Blood subcommand (`githelm-engine rebase-editor`) so interactive rebase works cleanly on Windows without POSIX shell utilities on `PATH`.
-- [ ] **6. Replace `O(3N)` serial `git` status spawns with Blood `pkg/git` + `pkg/git.config` + `std.tasks`** `[VERIFIED]`
-  - `scan_local_repositories` (`src-tauri/src/local_git.rs:49–89`) currently spawns 3 sequential `git.exe` processes per discovered repository.
-  - Use `pkg/git` (index, refs, HEAD, status, commit summary) and `pkg/git.config` (`.git/config` remote URL lexer) across `std.tasks` worker threads in `engine/src/workspace_scan.blood`, falling back to `std.sys.Process` inside Blood only for edge-case repository formats `[LIKELY]`.
-- [ ] **7. Move all Local Git mutations, concurrent batch fetch & external tool launching into Blood** `[VERIFIED]`
-  - Port `get_local_diff`, `save_snapshot`, `stage_file`, `unstage_file`, `stage_all`, `unstage_all`, `commit_staged`, stash CRUD, tag CRUD, worktree CRUD, remote CRUD, `cherry_pick_commit`, `resolve_conflict`, `apply_local_hunk`, `continue/abort/skip_rebase`, `clone_repository`, `batch_fetch_repos` (`std.tasks`), and `open_in_external_tool` from `src-tauri/src/local_git.rs` into `engine/src/git_ops.blood`.
-- [ ] **8. Upgrade Blood code search & `#symbol` indexing with `pkg/walk`, `pkg/watch`, `pkg/regex`, `pkg/fuzzy`, and `pkg/tree_sitter`** `[VERIFIED]`
-  - Replace hardcoded skip-lists in `engine/src/code_search.blood` with `.gitignore`-aware `pkg/walk` + `pkg/regex`.
-  - Replace line-prefix scanning in `engine/src/symbols.blood` with incremental AST symbol extraction via `pkg/tree_sitter`.
-  - Run `pkg/watch` on configured `workspace_roots` so dirty-file counts, active branches, and symbol tables stay hot in memory without full directory walks on every `Ctrl+K` open.
+- [x] **4. Migrate all remaining Git porcelain/log parsers out of `src-tauri/src/local_git.rs`** `[VERIFIED]`
+  - Ported `parse_github_full_name_from_remote`, `parse_origin_url_from_git_config`, `parse_stash_list`, `parse_local_commit_log`, `parse_local_tag_list`, `parse_worktree_porcelain`, `parse_remote_list`, and `parse_rebase_commits` into `engine/src/git_parse.blood` and wired via `blood_engine.rs`.
+- [x] **5. Consolidate interactive rebase validation & replace POSIX `sh`/`cp` scripts with native Blood** `[VERIFIED]`
+  - Added `engine/src/git_rebase.blood` (`format_rebase_todo_blood`, `run_rebase_seq_editor`, `run_rebase_msg_editor`) and wired `githelm-engine rebase-seq` / `rebase-msg` as native cross-platform `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR` in `local_git.rs`.
+- [x] **6. Replace `O(3N)` serial `git` status spawns with Blood `.git/config` + concurrent `std.sys.run_batch` hydration** `[VERIFIED]`
+  - `hydrate_workspace_repos_blood` in `engine/src/git_ops.blood` reads `.git/config` directly (zero `git remote get-url` spawns) and runs `git status` + `git log -1` concurrently (`width: 8`) via `std.sys.run_batch` in one C-ABI call.
+- [x] **7. Move Local Git mutations & concurrent batch fetch into Blood (`engine/src/git_ops.blood`)** `[VERIFIED]`
+  - `run_git_action_blood` (`std.sys.run_batch` + `std.sys.spawn_stdin` for `git apply`) and `batch_fetch_repos_blood` power `run_git`, `run_git_with_stdin`, and `batch_fetch_repos` in `local_git.rs`.
+- [x] **8. Upgrade Blood code search & `#symbol` indexing with `.gitignore` filtering & ranked Blood/Rust/TS symbols** `[VERIFIED]`
+  - Added `.gitignore` rule parsing in `engine/src/code_search.blood`, wired `.gitignore` filtering + `service`/`layer`/`const`/`mod` extraction + exact/prefix/substring ranking into `engine/src/symbols.blood`. (Follow-on `pkg/watch` live file watching and `pkg/tree_sitter` AST indexing can layer on cleanly once external package caching is added to CI.)
 
 ---
 

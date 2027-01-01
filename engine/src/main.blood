@@ -46,7 +46,7 @@ priv fn write_json_line(body: str) needs { std.sys.Stdio } fails { std.sys.IoErr
 }
 
 /// Executes a single engine command against a string payload and returns a compact JSON line.
-pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.json.Bad } {
     match cmd {
         "health" => {
             let rep = HealthReport {
@@ -54,11 +54,16 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
                 engine: ENGINE_VERSION,
                 capabilities: [
                     "serve",
+                    "cdylib-cabi",
                     "fuzzy-search",
                     "workspace-scan",
+                    "hydrate-workspace",
                     "diff-stats",
                     "local-grep",
                     "git-parse",
+                    "git-rebase",
+                    "git-ops",
+                    "batch-fetch",
                     "ci-log",
                     "triage",
                     "symbols",
@@ -97,6 +102,47 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
         "parse-hunks" => {
             std.json.encode(parse_diff_hunks_blood(payload))
         }
+        "parse-remote-slug" => {
+            std.json.encode(ParsedRemoteSlugResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                full_name: parse_github_full_name_from_remote_blood(payload),
+            })
+        }
+        "parse-stashes" => {
+            std.json.encode(parse_stash_list_blood(payload))
+        }
+        "parse-commits" => {
+            std.json.encode(parse_local_commit_log_blood(payload))
+        }
+        "parse-tags" => {
+            std.json.encode(parse_local_tag_list_blood(payload))
+        }
+        "parse-worktrees" => {
+            std.json.encode(parse_worktree_porcelain_blood(payload))
+        }
+        "parse-remotes" => {
+            std.json.encode(parse_remote_list_blood(payload))
+        }
+        "parse-rebase-commits" => {
+            std.json.encode(parse_rebase_commits_blood(payload))
+        }
+        "format-rebase-todo" => {
+            let req = std.json.decode<FormatRebaseTodoQuery>(payload)?
+            std.json.encode(format_rebase_todo_blood(req.entries))
+        }
+        "hydrate-workspace" => {
+            let req = std.json.decode<ScanRequest>(payload)?
+            std.json.encode(hydrate_workspace_repos_blood(req.roots))
+        }
+        "batch-fetch" => {
+            let req = std.json.decode<BatchFetchQuery>(payload)?
+            std.json.encode(batch_fetch_repos_blood(req.repo_paths))
+        }
+        "git-action" => {
+            let req = std.json.decode<GitActionRequest>(payload)?
+            std.json.encode(run_git_action_blood(req))
+        }
         "ci-excerpt" => {
             let req = std.json.decode<CiLogQuery>(payload)?
             std.json.encode(extract_ci_excerpt_blood(req.raw_log, req.max_bytes, req.max_lines))
@@ -124,7 +170,7 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Fs }
     }
 }
 
-priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.bytes.Bytes.with_capacity(4096)
 
@@ -183,11 +229,21 @@ priv fn run_serve_loop() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.s
     0
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
 
     match cmd {
         "serve" => run_serve_loop()?
+        "rebase-seq" => {
+            let src = if args.get_view(1) is .Some(v) { v.to_owned() } else { return 2 }
+            let dst = if args.get_view(2) is .Some(v) { v.to_owned() } else { return 2 }
+            run_rebase_seq_editor(src, dst)
+        }
+        "rebase-msg" => {
+            let work_dir = if args.get_view(1) is .Some(v) { v.to_owned() } else { return 2 }
+            let dst = if args.get_view(2) is .Some(v) { v.to_owned() } else { return 2 }
+            run_rebase_msg_editor(work_dir, dst)
+        }
         "health" => {
             write_json_line(handle_engine_command("health", "")?)?
             0
@@ -201,7 +257,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
             write_json_line(std.json.encode(res))?
             0
         }
-        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "ci-excerpt" | "triage-notif" | "semver-cmp" => {
+        "search" | "grep" | "symbols" | "diff-stats" | "parse-status" | "parse-hunks" | "parse-remote-slug" | "parse-stashes" | "parse-commits" | "parse-tags" | "parse-worktrees" | "parse-remotes" | "parse-rebase-commits" | "format-rebase-todo" | "hydrate-workspace" | "batch-fetch" | "git-action" | "ci-excerpt" | "triage-notif" | "semver-cmp" => {
             let raw = read_payload(args, 1)?
             write_json_line(handle_engine_command(cmd, raw)?)?
             0
@@ -209,7 +265,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
         _ => {
             let err = ErrorReport {
                 ok: false,
-                error: "unknown command '$cmd' (expected: serve | health | search | grep | symbols | diff-stats | scan | parse-status | parse-hunks | ci-excerpt | triage-notif | semver-cmp)",
+                error: "unknown command '$cmd'",
             }
             write_json_line(std.json.encode(err))?
             2

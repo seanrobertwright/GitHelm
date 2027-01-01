@@ -159,16 +159,67 @@ priv fn search_file_text(
     }
 }
 
+priv fn load_gitignore_patterns(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let gi_path = std.path.join(dir, ".gitignore")
+    let raw_opt = (try std.sys.Fs.read_text(gi_path)).ok()
+    let .Some(raw) = raw_opt else { return out }
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("!") {
+            continue
+        }
+        let cleaned = if t.starts_with("/") { t[1..t.len()].clone() } else { t }
+        let no_slash = if cleaned.ends_with("/") {
+            cleaned[0..(cleaned.len() - 1)].clone()
+        } else {
+            cleaned
+        }
+        if !no_slash.is_empty() {
+            out.push(no_slash)
+        }
+    }
+    out
+}
+
+priv fn matches_gitignore_patterns(name: str, rel_path: str, patterns: Vec<str>) -> bool {
+    for pat in patterns {
+        if pat == name || pat == rel_path {
+            return true
+        }
+        if pat.starts_with("*.") {
+            let ext = pat[1..pat.len()].clone()
+            if name.ends_with(ext) {
+                return true
+            }
+        } else if pat.ends_with("/*") {
+            let prefix = pat[0..(pat.len() - 1)].clone()
+            if rel_path.starts_with(prefix) {
+                return true
+            }
+        } else if !pat.contains("/") && rel_path.ends_with("/$pat") {
+            return true
+        }
+    }
+    false
+}
+
 priv fn walk_grep_dir(
     dir: str,
     scope: GrepScope,
     cfg: GrepCfg,
+    ignore_pats: Vec<str>,
     depth: u64,
     mut files_scanned: u64,
     mut hits: Vec<CodeGrepHit>,
 ) needs { std.sys.Fs } {
     if depth > cfg.max_depth || hits.len() >= cfg.cap {
         return
+    }
+    let active_pats = if depth == 0 {
+        load_gitignore_patterns(dir)
+    } else {
+        ignore_pats.clone()
     }
     let entries_opt = (try std.sys.Fs.list(dir)).ok()
     let .Some(entries) = entries_opt else { return }
@@ -182,11 +233,16 @@ priv fn walk_grep_dir(
                 continue
             }
             let child = std.path.join(dir, entry.name)
+            let child_rel = grep_rel_path(scope.repo_path, child)
+            if matches_gitignore_patterns(entry.name, child_rel, active_pats) {
+                continue
+            }
             // If walking a workspace root that contains sub-repos, detect `.git/HEAD`
             let next_scope = GrepScope {
                 repo_name: scope.repo_name.clone(),
                 repo_path: scope.repo_path.clone(),
             }
+            let next_pats = active_pats.clone()
             if depth == 0 {
                 let git_head = std.path.join(std.path.join(child, ".git"), "HEAD")
                 let is_repo = (try std.sys.Fs.exists(git_head)).ok() ?? false
@@ -195,12 +251,14 @@ priv fn walk_grep_dir(
                         repo_name: entry.name.clone(),
                         repo_path: child.clone(),
                     }
+                    next_pats = load_gitignore_patterns(child)
                 }
             }
             walk_grep_dir(
                 child,
                 next_scope,
                 cfg,
+                next_pats,
                 depth + 1,
                 mut files_scanned,
                 mut hits,
@@ -210,13 +268,16 @@ priv fn walk_grep_dir(
                 continue
             }
             let full = std.path.join(dir, entry.name)
+            let rel = grep_rel_path(scope.repo_path, full)
+            if matches_gitignore_patterns(entry.name, rel, active_pats) {
+                continue
+            }
             let text_opt = (try std.sys.Fs.read_text(full)).ok()
             let .Some(text) = text_opt else { continue }
             if text.len() > 524288 {
                 continue
             }
             files_scanned += 1
-            let rel = grep_rel_path(scope.repo_path, full)
             search_file_text(
                 scope,
                 rel,
@@ -272,6 +333,7 @@ pub fn run_code_grep(req: CodeGrepQuery) -> CodeGrepResponse needs { std.sys.Fs 
             root,
             scope,
             cfg,
+            [],
             0,
             mut files_scanned,
             mut hits,

@@ -1,0 +1,148 @@
+namespace githelm_engine
+
+/// One commit instruction in an Interactive Rebase Studio plan.
+@derive(std.Json, Eq, Show)
+pub struct RebasePlanEntryBlood {
+    pub sha: str
+    pub action: str
+    pub new_message: Option<str> = .None
+}
+
+/// Input payload for `githelm-engine format-rebase-todo`.
+@derive(std.Json, Eq, Show)
+pub struct FormatRebaseTodoQuery {
+    pub entries: Vec<RebasePlanEntryBlood>
+}
+
+/// Validated git-rebase-todo response.
+@derive(std.Json, Eq, Show)
+pub struct FormatRebaseTodoResponse {
+    pub ok: bool
+    pub engine: str
+    pub todo: str
+    pub error: str
+}
+
+priv fn is_ascii_hex_str(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9')
+            || (b >= 'a' && b <= 'f')
+            || (b >= 'A' && b <= 'F')
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn short_sha_prefix(sha: str) -> str {
+    if sha.len() > 7 { sha[0..7].clone() } else { sha.clone() }
+}
+
+/// Validates and formats a `git-rebase-todo` sequence file natively in Blood.
+pub fn format_rebase_todo_blood(entries: Vec<RebasePlanEntryBlood>) -> FormatRebaseTodoResponse {
+    if entries.is_empty() {
+        return FormatRebaseTodoResponse {
+            ok: false,
+            engine: ENGINE_VERSION,
+            todo: "",
+            error: "Rebase plan is empty.",
+        }
+    }
+
+    let lines: Vec<str> = []
+    let saw_kept_commit = false
+
+    for entry in entries {
+        let sha = entry.sha.trim()
+        if !is_ascii_hex_str(sha) {
+            return FormatRebaseTodoResponse {
+                ok: false,
+                engine: ENGINE_VERSION,
+                todo: "",
+                error: "Invalid commit hash in rebase plan: $sha",
+            }
+        }
+        let action = entry.action.trim()
+        let short = short_sha_prefix(sha)
+        match action {
+            "pick" => {
+                saw_kept_commit = true
+            }
+            "reword" => {
+                let has_msg = match entry.new_message {
+                    .Some(m) => !m.trim().is_empty()
+                    .None => false
+                }
+                if !has_msg {
+                    return FormatRebaseTodoResponse {
+                        ok: false,
+                        engine: ENGINE_VERSION,
+                        todo: "",
+                        error: "Commit $short marked as 'reword' requires a non-empty commit message.",
+                    }
+                }
+                saw_kept_commit = true
+            }
+            "squash" | "fixup" => {
+                if !saw_kept_commit {
+                    return FormatRebaseTodoResponse {
+                        ok: false,
+                        engine: ENGINE_VERSION,
+                        todo: "",
+                        error: "Cannot '$action' the first kept commit ($short). Pick or reword a parent commit above it.",
+                    }
+                }
+            }
+            "drop" => {}
+            _ => {
+                return FormatRebaseTodoResponse {
+                    ok: false,
+                    engine: ENGINE_VERSION,
+                    todo: "",
+                    error: "Unsupported rebase action: $action",
+                }
+            }
+        }
+        lines.push("$action $sha")
+    }
+
+    let body = std.text.join(lines, "\n")
+    FormatRebaseTodoResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        todo: "$body\n",
+        error: "",
+    }
+}
+
+/// Cross-platform native `GIT_SEQUENCE_EDITOR`: replaces Git's todo file with our prepared plan.
+pub fn run_rebase_seq_editor(src_todo: str, target_todo: str) -> u8 needs { std.sys.Fs } {
+    let content_opt = (try std.sys.Fs.read_text(src_todo)).ok()
+    let .Some(content) = content_opt else { return 1 }
+    if (try std.sys.write_text(target_todo, content)).is_ok() { 0 } else { 1 }
+}
+
+/// Cross-platform native `GIT_EDITOR`: pops the next prepared commit message from `work_dir/counter.txt`.
+pub fn run_rebase_msg_editor(work_dir: str, target_msg: str) -> u8 needs { std.sys.Fs } {
+    let counter_path = std.path.join(work_dir, "counter.txt")
+    let raw_idx = (try std.sys.Fs.read_text(counter_path)).ok() ?? "0"
+    let idx = (try std.num.parse_u64(raw_idx.trim())).ok() ?? 0
+    let next_idx = idx + 1
+    if (try std.sys.write_text(counter_path, "$next_idx")).is_err() {
+        return 1
+    }
+
+    let msg_path = std.path.join(work_dir, "msg-$idx.txt")
+    if (try std.sys.Fs.read_text(msg_path)).ok() is .Some(msg_text) {
+        if (try std.sys.write_text(target_msg, msg_text)).is_ok() {
+            return 0
+        }
+        return 1
+    }
+    0
+}
