@@ -1,4 +1,7 @@
-use crate::models::{LocalCommitItem, LocalRepoStatus, LocalStashEntry, LocalTagItem};
+use crate::models::{
+    LocalCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry, LocalTagItem,
+    LocalWorktreeItem,
+};
 use crate::{local_git, AppState};
 use tauri::State;
 
@@ -188,4 +191,66 @@ pub async fn local_push_tag(repo_path: String, tag_name: String) -> Result<Strin
 #[tauri::command]
 pub async fn local_delete_tag(repo_path: String, tag_name: String) -> Result<String, String> {
     local_git::delete_local_tag(&repo_path, &tag_name).await
+}
+
+#[tauri::command]
+pub async fn local_list_worktrees(repo_path: String) -> Result<Vec<LocalWorktreeItem>, String> {
+    local_git::list_worktrees(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_add_worktree(
+    repo_path: String,
+    target_path: String,
+    branch: String,
+    create_branch: bool,
+) -> Result<String, String> {
+    local_git::add_worktree(&repo_path, &target_path, &branch, create_branch).await
+}
+
+#[tauri::command]
+pub async fn local_remove_worktree(
+    repo_path: String,
+    worktree_path: String,
+    force: bool,
+) -> Result<String, String> {
+    local_git::remove_worktree(&repo_path, &worktree_path, force).await
+}
+
+#[tauri::command]
+pub async fn local_prune_worktrees(repo_path: String) -> Result<String, String> {
+    local_git::prune_worktrees(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_list_remotes(repo_path: String) -> Result<Vec<LocalRemoteItem>, String> {
+    local_git::list_remotes(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_add_remote(
+    repo_path: String,
+    name: String,
+    url: String,
+) -> Result<String, String> {
+    local_git::add_remote(&repo_path, &name, &url).await
+}
+
+#[tauri::command]
+pub async fn local_remove_remote(repo_path: String, name: String) -> Result<String, String> {
+    local_git::remove_remote(&repo_path, &name).await
+}
+
+#[tauri::command]
+pub async fn local_fetch_all(repo_path: String) -> Result<String, String> {
+    local_git::fetch_all_remotes(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_pull_strategy(
+    repo_path: String,
+    remote: String,
+    rebase: bool,
+) -> Result<String, String> {
+    local_git::pull_with_strategy(&repo_path, &remote, rebase).await
 }

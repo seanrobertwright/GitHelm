@@ -9,7 +9,11 @@ import {
   slugifyHeading,
 } from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
-import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
+import {
+  countConflictMarkers,
+  partitionChangedFiles,
+  suggestWorktreePath,
+} from './components/views/LocalWorkshopView';
 import { isValidReleaseTag } from './components/views/ReleaseStudioView';
 import {
   findFirstErrorLineIndex,
@@ -295,6 +299,23 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
     ).rejects.toThrow('Tauri runtime required for create_repo_release');
     await expect(api.localPushTag('/repo', 'v0.3.0')).rejects.toThrow(
       'Tauri runtime required for local_push_tag',
+    );
+  });
+
+  it('suggests clean sibling worktree paths and guards Tauri-only worktree/remote commands', async () => {
+    expect(suggestWorktreePath('E:\\Projects\\GitHelm', 'feat/agent-2')).toBe(
+      'E:\\Projects\\GitHelm-wt-feat-agent-2',
+    );
+    expect(suggestWorktreePath('/Users/dev/app/', 'fix bug #42')).toBe(
+      '/Users/dev/app-wt-fix-bug-42',
+    );
+    expect(suggestWorktreePath('E:\\Projects\\GitHelm', '   ')).toBe('');
+
+    await expect(api.localAddWorktree('/repo', '/repo-wt', 'feat/x', true)).rejects.toThrow(
+      'Tauri runtime required for local_add_worktree',
+    );
+    await expect(api.localPullStrategy('/repo', 'origin', true)).rejects.toThrow(
+      'Tauri runtime required for local_pull_strategy',
     );
   });
 });

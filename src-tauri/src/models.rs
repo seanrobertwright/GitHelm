@@ -366,6 +366,25 @@ pub struct LocalTagItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalWorktreeItem {
+    pub path: String,
+    pub head_sha: String,
+    pub branch: String,
+    pub is_main: bool,
+    pub is_bare: bool,
+    pub is_detached: bool,
+    pub is_locked: bool,
+    pub prunable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalRemoteItem {
+    pub name: String,
+    pub fetch_url: String,
+    pub push_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,
     pub size: u64,
