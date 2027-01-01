@@ -22,6 +22,7 @@
 | **Wave 7** | `SHIPPED` (`v0.3.0`) | `f6020e8` (#12) | Blood native engine expanded with cross-repo local full-text code search (`engine/src/code_search.blood`) |
 | **Wave 8** | `SHIPPED` (`v0.3.0`) | #14, #15, #16 | CI/CD Command Deck & Release Studio: ANSI job log viewer + AI root-cause diagnosis, PR check Split-View jump, `workflow_dispatch` runner, Cancel/Re-run Failed, Artifact downloads, Release Studio & Local Git tagging |
 | **Wave 9.1** | `SHIPPED` (`v0.3.0`) | `c683dd5` (#19) | Git Worktree Manager (1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls |
+| **Wave 9.2** | `ON MAIN (UNRELEASED)` | — | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
 
 ---
 
@@ -93,13 +94,13 @@ Right now, `ActionsPizzaTracker` shows workflow runs, job steps, and a full Re-r
 
 ## 4. Future Backlog (Waves 9–11)
 
-### Wave 9 (`NEXT` — Slice 9.1 Shipped in `v0.3.0`, Slice 9.2 Next) — Local Git Powerhouse II: Worktrees, Hunk Staging & Rebase Studio
+### Wave 9 (`SHIPPED` / `ON MAIN`) — Local Git Powerhouse II: Worktrees, Hunk Staging & Rebase Studio
 - **Slice 9.1 (`SHIPPED` — `v0.3.0`):** Git Worktree Manager (create/list/prune/remove + 1-click launch into Antigravity/VS Code/Terminal/Explorer) & Multi-Remote / Pull-Rebase controls.
-- **Slice 9.2 (`NEXT`) — Hunk-Level Staging & Interactive Rebase Studio:**
+- **Slice 9.2 (`ON MAIN`) — Hunk-Level Staging & Interactive Rebase Studio:**
   - Stage, unstage, or discard individual diff hunks (`git apply --cached`) instead of whole files.
   - Visual squash, reword, reorder, and drop for unpushed local commits with safe abort/continue recovery.
 
-### Wave 10 (`PLANNED`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
+### Wave 10 (`NEXT`) — Security Triage, Repo Secrets & Multi-Repo Batch Ops
 - **Security & Dependabot Command View:** Triage Dependabot alerts, Secret Scanning alerts, and Code Scanning findings alongside PRs; 1-click dismiss/reopen with reason.
 - **Actions Secrets & Variables Manager:** View, add, update, and delete repo/environment Actions variables and encrypted secrets (libsodium sealed-box encryption in Rust) without opening browser Settings.
 - **Multi-Repo Batch Ops:** Run `git fetch`, status audit, or label/topic updates across an entire `Git-It` collection or local workspace root.

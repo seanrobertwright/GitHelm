@@ -695,3 +695,53 @@ pub struct LocalCodeSearchResponse {
     #[serde(default)]
     pub elapsed_ms: f64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalDiffHunk {
+    pub index: usize,
+    pub header: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub additions: usize,
+    pub deletions: usize,
+    pub lines: Vec<String>,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalFileHunksResponse {
+    pub file_path: String,
+    pub unstaged: Vec<LocalDiffHunk>,
+    pub staged: Vec<LocalDiffHunk>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalRebaseCommitItem {
+    pub sha: String,
+    pub short_sha: String,
+    pub summary: String,
+    pub author: String,
+    pub relative_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalRebaseState {
+    pub in_progress: bool,
+    pub current_step: u32,
+    pub total_steps: u32,
+    pub stopped_sha: Option<String>,
+    pub onto: Option<String>,
+    pub conflicted_files: Vec<String>,
+    pub upstream_ref: Option<String>,
+    pub base_commit: Option<String>,
+    pub commits: Vec<LocalRebaseCommitItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePlanEntry {
+    pub sha: String,
+    pub action: String, // "pick" | "reword" | "squash" | "fixup" | "drop"
+    pub new_message: Option<String>,
+}

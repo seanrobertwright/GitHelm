@@ -24,6 +24,8 @@ import type {
   IssueItem,
   LocalCodeSearchResponse,
   LocalCommitItem,
+  LocalFileHunksResponse,
+  LocalRebaseState,
   LocalRemoteItem,
   LocalRepoStatus,
   LocalStashEntry,
@@ -32,6 +34,7 @@ import type {
   MilestoneInfo,
   NotificationItem,
   PrBundle,
+  RebasePlanEntry,
   ReleaseAsset,
   ReleaseItem,
   RepoInsightsBundle,
@@ -453,6 +456,22 @@ export const api = {
   localFetchAll: (repoPath: string) => call<string>('local_fetch_all', { repoPath }),
   localPullStrategy: (repoPath: string, remote: string, rebase: boolean) =>
     call<string>('local_pull_strategy', { repoPath, remote, rebase }),
+  localGetFileHunks: (repoPath: string, filePath: string) =>
+    call<LocalFileHunksResponse>('local_get_file_hunks', { repoPath, filePath }),
+  localApplyHunk: (repoPath: string, patch: string, mode: 'stage' | 'unstage' | 'discard') =>
+    call<string>('local_apply_hunk', { repoPath, patch, mode }),
+  localGetRebaseState: (repoPath: string, limit?: number) =>
+    call<LocalRebaseState>('local_get_rebase_state', { repoPath, limit: limit ?? null }),
+  localStartInteractiveRebase: (
+    repoPath: string,
+    baseCommit: string | null,
+    entries: RebasePlanEntry[],
+  ) =>
+    call<string>('local_start_interactive_rebase', { repoPath, baseCommit, entries }),
+  localContinueRebase: (repoPath: string) =>
+    call<string>('local_continue_rebase', { repoPath }),
+  localAbortRebase: (repoPath: string) => call<string>('local_abort_rebase', { repoPath }),
+  localSkipRebase: (repoPath: string) => call<string>('local_skip_rebase', { repoPath }),
 
   bloodSearch: async (
     query: string,

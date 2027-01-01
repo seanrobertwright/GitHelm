@@ -1,6 +1,6 @@
 use crate::models::{
-    LocalCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry, LocalTagItem,
-    LocalWorktreeItem,
+    LocalCommitItem, LocalFileHunksResponse, LocalRebaseState, LocalRemoteItem, LocalRepoStatus,
+    LocalStashEntry, LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
 };
 use crate::{local_git, AppState};
 use tauri::State;
@@ -253,4 +253,53 @@ pub async fn local_pull_strategy(
     rebase: bool,
 ) -> Result<String, String> {
     local_git::pull_with_strategy(&repo_path, &remote, rebase).await
+}
+
+#[tauri::command]
+pub async fn local_get_file_hunks(
+    repo_path: String,
+    file_path: String,
+) -> Result<LocalFileHunksResponse, String> {
+    local_git::get_local_file_hunks(&repo_path, &file_path).await
+}
+
+#[tauri::command]
+pub async fn local_apply_hunk(
+    repo_path: String,
+    patch: String,
+    mode: String,
+) -> Result<String, String> {
+    local_git::apply_local_hunk(&repo_path, &patch, &mode).await
+}
+
+#[tauri::command]
+pub async fn local_get_rebase_state(
+    repo_path: String,
+    limit: Option<usize>,
+) -> Result<LocalRebaseState, String> {
+    local_git::get_rebase_state(&repo_path, limit).await
+}
+
+#[tauri::command]
+pub async fn local_start_interactive_rebase(
+    repo_path: String,
+    base_commit: Option<String>,
+    entries: Vec<RebasePlanEntry>,
+) -> Result<String, String> {
+    local_git::start_interactive_rebase(&repo_path, base_commit.as_deref(), &entries).await
+}
+
+#[tauri::command]
+pub async fn local_continue_rebase(repo_path: String) -> Result<String, String> {
+    local_git::continue_rebase(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_abort_rebase(repo_path: String) -> Result<String, String> {
+    local_git::abort_rebase(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_skip_rebase(repo_path: String) -> Result<String, String> {
+    local_git::skip_rebase(&repo_path).await
 }

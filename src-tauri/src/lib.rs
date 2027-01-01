@@ -429,6 +429,13 @@ pub fn run() {
             commands::local_git::local_remove_remote,
             commands::local_git::local_fetch_all,
             commands::local_git::local_pull_strategy,
+            commands::local_git::local_get_file_hunks,
+            commands::local_git::local_apply_hunk,
+            commands::local_git::local_get_rebase_state,
+            commands::local_git::local_start_interactive_rebase,
+            commands::local_git::local_continue_rebase,
+            commands::local_git::local_abort_rebase,
+            commands::local_git::local_skip_rebase,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
@@ -763,5 +770,196 @@ upstream\tgit@github.com:org/GitHelm.git (push)
         );
         assert_eq!(remotes[1].name, "upstream");
         assert_eq!(remotes[1].push_url, "git@github.com:org/GitHelm.git");
+    }
+
+    #[test]
+    fn parses_diff_hunks_and_validates_rebase_todo() {
+        let raw_diff = "\
+diff --git a/demo.txt b/demo.txt
+index 1111111..2222222 100644
+--- a/demo.txt
++++ b/demo.txt
+@@ -1,3 +1,4 @@
+ line 1
+-line 2
++line 2 edited
++line 2b
+ line 3
+@@ -20,2 +21,2 @@ fn tail()
+ keep
+-old tail
++new tail
+";
+        let hunks = local_git::parse_diff_hunks(raw_diff);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].old_start, 1);
+        assert_eq!(hunks[0].new_lines, 4);
+        assert_eq!(hunks[0].additions, 2);
+        assert_eq!(hunks[0].deletions, 1);
+        assert!(hunks[0].patch.starts_with("diff --git a/demo.txt b/demo.txt\n"));
+        assert!(hunks[0].patch.contains("+line 2b\n"));
+        assert!(!hunks[0].patch.contains("new tail"));
+
+        assert_eq!(hunks[1].old_start, 20);
+        assert_eq!(hunks[1].additions, 1);
+        assert_eq!(hunks[1].deletions, 1);
+        assert!(hunks[1].patch.contains("+new tail\n"));
+        assert!(!hunks[1].patch.contains("line 2b"));
+
+        // Rebase todo validation
+        let bad_squash = vec![models::RebasePlanEntry {
+            sha: "abcdef1".to_string(),
+            action: "squash".to_string(),
+            new_message: None,
+        }];
+        assert!(local_git::format_rebase_todo(&bad_squash).is_err());
+
+        let bad_reword = vec![models::RebasePlanEntry {
+            sha: "abcdef1".to_string(),
+            action: "reword".to_string(),
+            new_message: Some("   ".to_string()),
+        }];
+        assert!(local_git::format_rebase_todo(&bad_reword).is_err());
+
+        let good_plan = vec![
+            models::RebasePlanEntry {
+                sha: "1111111".to_string(),
+                action: "reword".to_string(),
+                new_message: Some("feat: clean commit".to_string()),
+            },
+            models::RebasePlanEntry {
+                sha: "2222222".to_string(),
+                action: "squash".to_string(),
+                new_message: None,
+            },
+            models::RebasePlanEntry {
+                sha: "3333333".to_string(),
+                action: "drop".to_string(),
+                new_message: None,
+            },
+        ];
+        let todo = local_git::format_rebase_todo(&good_plan).unwrap();
+        assert_eq!(todo, "reword 1111111\nsquash 2222222\ndrop 3333333\n");
+    }
+
+    #[tokio::test]
+    async fn stages_unstages_hunks_and_runs_interactive_rebase_in_temp_repo() {
+        let dir = std::env::temp_dir().join(format!(
+            "githelm-wave92-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = dir.to_string_lossy().to_string();
+
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        git(&["init"]);
+        git(&["config", "user.email", "test@githelm.dev"]);
+        git(&["config", "user.name", "GitHelm Test"]);
+
+        let base_content = (1..=20)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(dir.join("notes.txt"), &base_content).unwrap();
+        git(&["add", "notes.txt"]);
+        git(&["commit", "-m", "chore: base"]);
+        let base_sha = git(&["rev-parse", "HEAD"]);
+
+        // Edit two well-separated regions to create 2 hunks
+        let edited = base_content
+            .replace("line 2\n", "line 2 modified\n")
+            .replace("line 18\n", "line 18 modified\n");
+        std::fs::write(dir.join("notes.txt"), &edited).unwrap();
+
+        let hunks = local_git::get_local_file_hunks(&repo, "notes.txt")
+            .await
+            .unwrap();
+        assert_eq!(hunks.unstaged.len(), 2);
+        assert_eq!(hunks.staged.len(), 0);
+
+        // Stage only hunk #1
+        local_git::apply_local_hunk(&repo, &hunks.unstaged[0].patch, "stage")
+            .await
+            .unwrap();
+        let after_stage = local_git::get_local_file_hunks(&repo, "notes.txt")
+            .await
+            .unwrap();
+        assert_eq!(after_stage.staged.len(), 1);
+        assert_eq!(after_stage.unstaged.len(), 1);
+
+        // Unstage hunk #1 back
+        local_git::apply_local_hunk(&repo, &after_stage.staged[0].patch, "unstage")
+            .await
+            .unwrap();
+        let after_unstage = local_git::get_local_file_hunks(&repo, "notes.txt")
+            .await
+            .unwrap();
+        assert_eq!(after_unstage.staged.len(), 0);
+        assert_eq!(after_unstage.unstaged.len(), 2);
+
+        // Commit hunk #1, then commit hunk #2, then a 3rd commit to drop
+        local_git::apply_local_hunk(&repo, &after_unstage.unstaged[0].patch, "stage")
+            .await
+            .unwrap();
+        git(&["commit", "-m", "wip: first edit"]);
+        git(&["add", "notes.txt"]);
+        git(&["commit", "-m", "wip: second edit"]);
+        std::fs::write(dir.join("scratch.txt"), "throwaway\n").unwrap();
+        git(&["add", "scratch.txt"]);
+        git(&["commit", "-m", "wip: drop me"]);
+
+        let state = local_git::get_rebase_state(&repo, Some(3)).await.unwrap();
+        assert!(!state.in_progress);
+        assert_eq!(state.commits.len(), 3);
+        assert_eq!(state.base_commit.as_deref(), Some(base_sha.as_str()));
+
+        // Reword #1, fixup #2 into #1, drop #3
+        let plan = vec![
+            models::RebasePlanEntry {
+                sha: state.commits[0].sha.clone(),
+                action: "reword".to_string(),
+                new_message: Some("feat: combined edits".to_string()),
+            },
+            models::RebasePlanEntry {
+                sha: state.commits[1].sha.clone(),
+                action: "fixup".to_string(),
+                new_message: None,
+            },
+            models::RebasePlanEntry {
+                sha: state.commits[2].sha.clone(),
+                action: "drop".to_string(),
+                new_message: None,
+            },
+        ];
+
+        let msg = local_git::start_interactive_rebase(&repo, Some(&base_sha), &plan)
+            .await
+            .unwrap();
+        assert!(msg.contains("completed"));
+
+        let log_subjects = git(&["log", "--pretty=%s"]);
+        assert_eq!(log_subjects, "feat: combined edits\nchore: base");
+        assert!(!dir.join("scratch.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

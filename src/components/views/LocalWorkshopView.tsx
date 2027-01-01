@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowDown,
+  ArrowUp,
   Check,
   Code2,
   Cpu,
@@ -14,23 +16,37 @@ import {
   HardDrive,
   History,
   Layers,
+  ListOrdered,
   Minus,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  SkipForward,
   Sparkles,
   Tag,
   Terminal,
   Trash2,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import {
+  createRebaseDraft,
+  moveRebaseRow,
+  toRebasePlanEntries,
+  validateRebaseDraft,
+  type RebaseAction,
+  type RebaseDraftRow,
+} from '../../lib/rebasePlan';
 import type {
   LocalCodeSearchHit,
   LocalCommitItem,
   LocalFileChange,
+  LocalFileHunksResponse,
+  LocalRebaseState,
   LocalRemoteItem,
   LocalRepoStatus,
   LocalStashEntry,
@@ -81,7 +97,15 @@ export function suggestWorktreePath(repoPath: string, branchName: string): strin
   return `${cleanedPath}-wt-${slug}`;
 }
 
-type WorkshopTab = 'changes' | 'history' | 'stashes' | 'tags' | 'worktrees' | 'remotes' | 'search';
+type WorkshopTab =
+  | 'changes'
+  | 'rebase'
+  | 'history'
+  | 'stashes'
+  | 'tags'
+  | 'worktrees'
+  | 'remotes'
+  | 'search';
 
 interface LocalWorkshopViewProps {
   localRepos: LocalRepoStatus[];
@@ -104,6 +128,11 @@ export function LocalWorkshopView({
   const [workshopTab, setWorkshopTab] = useState<WorkshopTab>('changes');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffText, setDiffText] = useState<string>('');
+  const [fileHunks, setFileHunks] = useState<LocalFileHunksResponse | null>(null);
+  const [diffViewMode, setDiffViewMode] = useState<'unstaged' | 'staged' | 'raw'>('unstaged');
+  const [rebaseState, setRebaseState] = useState<LocalRebaseState | null>(null);
+  const [rebaseDraft, setRebaseDraft] = useState<RebaseDraftRow[]>([]);
+  const [rebaseLimit, setRebaseLimit] = useState<number>(15);
   const [snapshotSummary, setSnapshotSummary] = useState('');
   const [amendCommit, setAmendCommit] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
@@ -138,14 +167,15 @@ export function LocalWorkshopView({
   const [filter, setFilter] = useState('');
   const [createPrOpen, setCreatePrOpen] = useState(false);
 
-  const loadRepoExtras = async (repoPath: string) => {
-    const [br, st, cm, tg, wt, rm] = await Promise.all([
+  const loadRepoExtras = async (repoPath: string, limitOverride?: number) => {
+    const [br, st, cm, tg, wt, rm, rb] = await Promise.all([
       api.localListBranches(repoPath).catch(() => [] as string[]),
       api.localListStashes(repoPath).catch(() => [] as LocalStashEntry[]),
       api.localListCommits(repoPath, 40).catch(() => [] as LocalCommitItem[]),
       api.localListTags(repoPath).catch(() => [] as LocalTagItem[]),
       api.localListWorktrees(repoPath).catch(() => [] as LocalWorktreeItem[]),
       api.localListRemotes(repoPath).catch(() => [] as LocalRemoteItem[]),
+      api.localGetRebaseState(repoPath, limitOverride ?? rebaseLimit).catch(() => null),
     ]);
     setBranches(br);
     setStashes(st);
@@ -153,12 +183,37 @@ export function LocalWorkshopView({
     setTags(tg);
     setWorktrees(wt);
     setRemotes(rm);
+    setRebaseState(rb);
+    setRebaseDraft(rb ? createRebaseDraft(rb.commits) : []);
     if (rm.length > 0 && !rm.some((r) => r.name === pullRemote)) {
       setPullRemote(rm[0].name);
     }
     setSelectedCommitSha((prev) =>
       prev && cm.some((c) => c.sha === prev) ? prev : (cm[0]?.sha ?? null),
     );
+  };
+
+  const refreshSelectedFileDiff = async (repoPath: string, filePath: string | null) => {
+    const [raw, hunks] = await Promise.all([
+      api.getLocalDiff(repoPath, filePath ?? undefined).catch((e) => String(e)),
+      filePath
+        ? api.localGetFileHunks(repoPath, filePath).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    setDiffText(raw);
+    setFileHunks(hunks);
+    if (hunks) {
+      setDiffViewMode((prev) => {
+        if (prev === 'raw') return 'raw';
+        if (prev === 'staged' && hunks.staged.length > 0) return 'staged';
+        if (prev === 'unstaged' && hunks.unstaged.length > 0) return 'unstaged';
+        if (hunks.unstaged.length > 0) return 'unstaged';
+        if (hunks.staged.length > 0) return 'staged';
+        return 'raw';
+      });
+    } else {
+      setDiffViewMode('raw');
+    }
   };
 
   useEffect(() => {
@@ -173,12 +228,10 @@ export function LocalWorkshopView({
   useEffect(() => {
     if (!activeRepo) {
       setDiffText('');
+      setFileHunks(null);
       return;
     }
-    api
-      .getLocalDiff(activeRepo.path, selectedFile ?? undefined)
-      .then(setDiffText)
-      .catch((e) => setDiffText(String(e)));
+    void refreshSelectedFileDiff(activeRepo.path, selectedFile);
   }, [activeRepo?.path, selectedFile, activeRepo?.changed_files.length]);
 
   useEffect(() => {
@@ -247,6 +300,7 @@ export function LocalWorkshopView({
       await onRefreshLocalRepos();
       if (activeRepo) {
         await loadRepoExtras(activeRepo.path);
+        await refreshSelectedFileDiff(activeRepo.path, selectedFile);
       }
       setNotice(label);
     } catch (e) {
@@ -629,6 +683,28 @@ export function LocalWorkshopView({
 
             <button
               type="button"
+              onClick={() => setWorkshopTab('rebase')}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                workshopTab === 'rebase'
+                  ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                  : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)]'
+              }`}
+            >
+              <ListOrdered className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+              <span>Rebase Studio</span>
+              {rebaseState?.in_progress ? (
+                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-black">
+                  ACTIVE
+                </span>
+              ) : rebaseState && rebaseState.commits.length > 0 ? (
+                <span className="tabular-nums rounded bg-[var(--gh-panel)] px-1.5 py-0.5 text-[10px] text-[var(--gh-muted)]">
+                  {rebaseState.commits.length}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setWorkshopTab('history')}
               className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
                 workshopTab === 'history'
@@ -986,13 +1062,493 @@ export function LocalWorkshopView({
                     </div>
                   </div>
                 )}
+
+                {rebaseState?.in_progress && (
+                  <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+                    <span>
+                      Interactive rebase paused (step {rebaseState.current_step}/{rebaseState.total_steps}).
+                      Resolve conflicts here, then continue or abort.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setWorkshopTab('rebase')}
+                      className="rounded border border-amber-400/40 bg-[var(--gh-surface)] px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                    >
+                      Open Rebase Studio →
+                    </button>
+                  </div>
+                )}
+
+                {selectedFile && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-2 text-xs">
+                    <span className="truncate font-mono text-[11px] font-semibold text-[var(--gh-text)]">
+                      {selectedFile}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewMode('unstaged')}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                          diffViewMode === 'unstaged'
+                            ? 'bg-[var(--gh-accent-subtle)] text-[var(--gh-text)] ring-1 ring-[var(--gh-accent-border)]'
+                            : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        Unstaged Hunks ({fileHunks?.unstaged.length ?? 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewMode('staged')}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                          diffViewMode === 'staged'
+                            ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+                            : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        Staged Hunks ({fileHunks?.staged.length ?? 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewMode('raw')}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                          diffViewMode === 'raw'
+                            ? 'bg-[var(--gh-panel)] text-[var(--gh-text)] ring-1 ring-[var(--gh-border)]'
+                            : 'text-[var(--gh-muted)] hover:bg-[var(--gh-panel)]'
+                        }`}
+                      >
+                        Raw Diff
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex-1 overflow-auto p-4">
-                  {renderDiffLines(
-                    diffText,
-                    'Select a modified file to inspect what changed line by line.',
+                  {diffViewMode !== 'raw' && fileHunks ? (
+                    (() => {
+                      const activeHunks =
+                        diffViewMode === 'staged' ? fileHunks.staged : fileHunks.unstaged;
+                      if (activeHunks.length === 0) {
+                        return (
+                          <div className="rounded-lg border border-dashed border-[var(--gh-border)] p-8 text-center text-xs text-[var(--gh-subtle)]">
+                            No {diffViewMode} hunks for{' '}
+                            <span className="font-mono text-[var(--gh-text)]">{selectedFile}</span>.
+                            Switch to {diffViewMode === 'staged' ? 'Unstaged Hunks' : 'Staged Hunks'}{' '}
+                            or Raw Diff to inspect.
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="space-y-3">
+                          {activeHunks.map((hunk) => (
+                            <div
+                              key={`${diffViewMode}:${hunk.index}:${hunk.header}`}
+                              className="overflow-hidden rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)]"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 text-[11px]">
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="font-semibold text-[var(--gh-accent)]">
+                                    Hunk #{hunk.index + 1}
+                                  </span>
+                                  <span className="text-[var(--gh-muted)]">{hunk.header}</span>
+                                  <span className="text-emerald-400">+{hunk.additions}</span>
+                                  <span className="text-red-400">-{hunk.deletions}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {diffViewMode === 'unstaged' ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          runAction(
+                                            `Staged hunk #${hunk.index + 1} in ${selectedFile}`,
+                                            () =>
+                                              api.localApplyHunk(
+                                                activeRepo.path,
+                                                hunk.patch,
+                                                'stage',
+                                              ),
+                                          )
+                                        }
+                                        className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                                      >
+                                        <Plus className="h-3 w-3" />
+                                        <span>Stage Hunk</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          runAction(
+                                            `Discarded hunk #${hunk.index + 1} in ${selectedFile}`,
+                                            () =>
+                                              api.localApplyHunk(
+                                                activeRepo.path,
+                                                hunk.patch,
+                                                'discard',
+                                              ),
+                                          )
+                                        }
+                                        className="flex items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>Discard</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        runAction(
+                                          `Unstaged hunk #${hunk.index + 1} in ${selectedFile}`,
+                                          () =>
+                                            api.localApplyHunk(
+                                              activeRepo.path,
+                                              hunk.patch,
+                                              'unstage',
+                                            ),
+                                        )
+                                      }
+                                      className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                                    >
+                                      <Minus className="h-3 w-3" />
+                                      <span>Unstage Hunk</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="overflow-x-auto bg-[var(--gh-canvas)] py-1.5">
+                                {renderDiffLines(hunk.lines.slice(1).join('\n'), '')}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    renderDiffLines(
+                      diffText,
+                      'Select a modified file to inspect what changed line by line.',
+                    )
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Tab 1.5: Interactive Rebase Studio */}
+          {workshopTab === 'rebase' && (
+            <div className="flex flex-1 flex-col overflow-hidden bg-[var(--gh-canvas)] p-5">
+              {rebaseState?.in_progress ? (
+                <div className="mx-auto w-full max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/10 p-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-sm font-bold text-amber-200">
+                      <AlertTriangle className="h-4 w-4 text-amber-400" />
+                      <span>
+                        Interactive Rebase In Progress (Step {rebaseState.current_step} /{' '}
+                        {rebaseState.total_steps})
+                      </span>
+                    </div>
+                    {rebaseState.stopped_sha && (
+                      <span className="rounded border border-amber-400/30 bg-[var(--gh-canvas)] px-2 py-0.5 font-mono text-[11px] text-amber-300">
+                        stopped @ {rebaseState.stopped_sha.slice(0, 7)}
+                      </span>
+                    )}
+                  </div>
+
+                  {rebaseState.conflicted_files.length > 0 ? (
+                    <div className="mt-4 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-200">
+                      <div className="font-semibold">
+                        Resolve {rebaseState.conflicted_files.length} conflicted file
+                        {rebaseState.conflicted_files.length === 1 ? '' : 's'} before continuing:
+                      </div>
+                      <ul className="mt-1.5 list-disc pl-5 font-mono text-[11px]">
+                        {rebaseState.conflicted_files.map((cf) => (
+                          <li key={cf}>{cf}</li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(rebaseState.conflicted_files[0] ?? null);
+                          setWorkshopTab('changes');
+                        }}
+                        className="mt-2.5 rounded border border-red-400/40 bg-[var(--gh-surface)] px-3 py-1 text-xs font-semibold text-red-200 hover:bg-red-500/20"
+                      >
+                        Resolve Conflicts in Changes Tab →
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-amber-100/80">
+                      No remaining conflict markers detected. Click Continue to resume applying the
+                      rest of your rebase plan.
+                    </p>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || rebaseState.conflicted_files.length > 0}
+                      onClick={() =>
+                        runAction('Continued interactive rebase', () =>
+                          api.localContinueRebase(activeRepo.path),
+                        )
+                      }
+                      className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>Continue Rebase</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction('Skipped conflicting commit', () =>
+                          api.localSkipRebase(activeRepo.path),
+                        )
+                      }
+                      className="flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-[var(--gh-surface)] px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                      <span>Skip Commit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction('Aborted rebase and restored branch', () =>
+                          api.localAbortRebase(activeRepo.path),
+                        )
+                      }
+                      className="flex items-center gap-1.5 rounded-md border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-50"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      <span>Abort Rebase</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                (() => {
+                  const validation = validateRebaseDraft(
+                    rebaseDraft,
+                    rebaseState?.commits.map((c) => c.sha),
+                  );
+                  const dirtyTree = activeRepo.changed_files.length > 0;
+                  return (
+                    <>
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] p-3 text-xs">
+                        <div>
+                          <div className="font-semibold text-[var(--gh-text)]">
+                            Interactive Rebase Studio
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--gh-subtle)]">
+                            {rebaseState?.upstream_ref
+                              ? `Unpushed commits ahead of ${rebaseState.upstream_ref} (oldest at top → newest at bottom)`
+                              : `Recent local commits (oldest at top → newest at bottom)`}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!rebaseState?.upstream_ref && (
+                            <select
+                              aria-label="Commit range size"
+                              value={rebaseLimit}
+                              onChange={(e) => {
+                                const nextLimit = Number(e.target.value);
+                                setRebaseLimit(nextLimit);
+                                void loadRepoExtras(activeRepo.path, nextLimit);
+                              }}
+                              className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2 py-1 text-xs text-[var(--gh-text)]"
+                            >
+                              {[5, 10, 15, 25].map((n) => (
+                                <option key={n} value={n}>
+                                  Last {n} commits
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setRebaseDraft(
+                                rebaseState ? createRebaseDraft(rebaseState.commits) : [],
+                              )
+                            }
+                            className="rounded border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1 text-xs text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                          >
+                            Reset Plan
+                          </button>
+                        </div>
+                      </div>
+
+                      {dirtyTree && (
+                        <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                          <span>
+                            Working tree has {activeRepo.changed_files.length} uncommitted change
+                            {activeRepo.changed_files.length === 1 ? '' : 's'}. Commit or stash
+                            before starting an interactive rebase.
+                          </span>
+                        </div>
+                      )}
+
+                      {rebaseDraft.length === 0 ? (
+                        <div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-[var(--gh-border)] p-10 text-center text-xs text-[var(--gh-subtle)]">
+                          <Check className="mb-2 h-6 w-6 text-emerald-400" />
+                          <span>
+                            {rebaseState?.upstream_ref
+                              ? `Branch is up to date with ${rebaseState.upstream_ref} — no unpushed commits to rebase.`
+                              : 'No local commits available to rebase.'}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+                            {rebaseDraft.map((row, idx) => {
+                              const actionTone =
+                                row.action === 'drop'
+                                  ? 'border-red-500/30 bg-red-500/5 opacity-70'
+                                  : row.action === 'squash' || row.action === 'fixup'
+                                    ? 'border-amber-500/35 bg-amber-500/5'
+                                    : row.action === 'reword'
+                                      ? 'border-sky-500/35 bg-sky-500/5'
+                                      : 'border-[var(--gh-border)] bg-[var(--gh-surface)]';
+                              return (
+                                <div
+                                  key={row.sha}
+                                  className={`rounded-lg border p-3 text-xs transition ${actionTone}`}
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() =>
+                                          setRebaseDraft((prev) => moveRebaseRow(prev, idx, -1))
+                                        }
+                                        title="Move commit earlier"
+                                        aria-label={`Move ${row.short_sha} up`}
+                                        className="rounded p-1 text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)] disabled:opacity-30"
+                                      >
+                                        <ArrowUp className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === rebaseDraft.length - 1}
+                                        onClick={() =>
+                                          setRebaseDraft((prev) => moveRebaseRow(prev, idx, 1))
+                                        }
+                                        title="Move commit later"
+                                        aria-label={`Move ${row.short_sha} down`}
+                                        className="rounded p-1 text-[var(--gh-muted)] hover:bg-[var(--gh-panel)] hover:text-[var(--gh-text)] disabled:opacity-30"
+                                      >
+                                        <ArrowDown className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+
+                                    <select
+                                      aria-label={`Rebase action for ${row.short_sha}`}
+                                      value={row.action}
+                                      onChange={(e) => {
+                                        const nextAction = e.target.value as RebaseAction;
+                                        setRebaseDraft((prev) =>
+                                          prev.map((item, i) =>
+                                            i === idx ? { ...item, action: nextAction } : item,
+                                          ),
+                                        );
+                                      }}
+                                      className="rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2 py-1 font-mono text-[11px] font-semibold text-[var(--gh-text)]"
+                                    >
+                                      <option value="pick">pick</option>
+                                      <option value="reword">reword</option>
+                                      <option value="squash">squash</option>
+                                      <option value="fixup">fixup</option>
+                                      <option value="drop">drop</option>
+                                    </select>
+
+                                    <span className="font-mono text-[11px] text-[var(--gh-accent)]">
+                                      {row.short_sha}
+                                    </span>
+                                    <span
+                                      className={`min-w-0 flex-1 truncate font-medium ${
+                                        row.action === 'drop'
+                                          ? 'text-[var(--gh-subtle)] line-through'
+                                          : 'text-[var(--gh-text)]'
+                                      }`}
+                                    >
+                                      {row.summary}
+                                    </span>
+                                    <span className="text-[10px] text-[var(--gh-subtle)]">
+                                      {row.author} · {row.relative_time}
+                                    </span>
+                                  </div>
+
+                                  {(row.action === 'reword' || row.action === 'squash') && (
+                                    <div className="mt-2 pl-14">
+                                      <input
+                                        type="text"
+                                        value={row.newMessage}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setRebaseDraft((prev) =>
+                                            prev.map((item, i) =>
+                                              i === idx ? { ...item, newMessage: val } : item,
+                                            ),
+                                          );
+                                        }}
+                                        placeholder={
+                                          row.action === 'reword'
+                                            ? 'New commit message (required)…'
+                                            : 'Optional combined squash message (leave blank for Git default)…'
+                                        }
+                                        className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 text-xs text-[var(--gh-text)] focus:border-[var(--gh-accent)] focus:outline-none"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--gh-border)] bg-[var(--gh-surface)] px-4 py-2.5 text-xs">
+                            <div className="text-[11px]">
+                              {validation.error ? (
+                                <span className="font-medium text-red-400">{validation.error}</span>
+                              ) : (
+                                <span className="text-[var(--gh-muted)]">
+                                  Plan ready: <strong>{validation.keptCount}</strong> kept ·{' '}
+                                  <strong>{validation.squashedCount}</strong> squashed/fixup ·{' '}
+                                  <strong>{validation.droppedCount}</strong> dropped
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={
+                                busy || dirtyTree || !validation.valid || !validation.hasChanges
+                              }
+                              onClick={() =>
+                                runAction('Completed interactive rebase', () =>
+                                  api.localStartInteractiveRebase(
+                                    activeRepo.path,
+                                    rebaseState?.base_commit ?? null,
+                                    toRebasePlanEntries(rebaseDraft),
+                                  ),
+                                )
+                              }
+                              className="flex items-center gap-1.5 rounded-md bg-[var(--gh-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              <span>Start Interactive Rebase</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  );
+                })()
+              )}
             </div>
           )}
 

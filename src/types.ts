@@ -594,6 +594,51 @@ export interface LocalCodeSearchResponse {
   elapsed_ms: number;
 }
 
+export interface LocalDiffHunk {
+  index: number;
+  header: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  additions: number;
+  deletions: number;
+  lines: string[];
+  patch: string;
+}
+
+export interface LocalFileHunksResponse {
+  file_path: string;
+  unstaged: LocalDiffHunk[];
+  staged: LocalDiffHunk[];
+}
+
+export interface LocalRebaseCommitItem {
+  sha: string;
+  short_sha: string;
+  summary: string;
+  author: string;
+  relative_time: string;
+}
+
+export interface LocalRebaseState {
+  in_progress: boolean;
+  current_step: number;
+  total_steps: number;
+  stopped_sha: string | null;
+  onto: string | null;
+  conflicted_files: string[];
+  upstream_ref: string | null;
+  base_commit: string | null;
+  commits: LocalRebaseCommitItem[];
+}
+
+export interface RebasePlanEntry {
+  sha: string;
+  action: 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
+  new_message: string | null;
+}
+
 export interface SearchCandidate {
   id: string;
   kind: string;

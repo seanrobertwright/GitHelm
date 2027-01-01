@@ -23,6 +23,12 @@ import {
   parseAnsiSegments,
   stripAnsi,
 } from './lib/ansiLog';
+import {
+  createRebaseDraft,
+  moveRebaseRow,
+  toRebasePlanEntries,
+  validateRebaseDraft,
+} from './lib/rebasePlan';
 import { api, isTauriRuntime } from './lib/api';
 
 describe('parseSideBySidePatch', () => {
@@ -316,6 +322,66 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
     );
     await expect(api.localPullStrategy('/repo', 'origin', true)).rejects.toThrow(
       'Tauri runtime required for local_pull_strategy',
+    );
+  });
+
+  it('manages interactive rebase draft reordering, validation, and Tauri-only hunk/rebase IPC guards', async () => {
+    const commits = [
+      {
+        sha: '1111111111111111',
+        short_sha: '1111111',
+        summary: 'feat: first',
+        author: 'Dev',
+        relative_time: '2m ago',
+      },
+      {
+        sha: '2222222222222222',
+        short_sha: '2222222',
+        summary: 'wip: fix typo',
+        author: 'Dev',
+        relative_time: '1m ago',
+      },
+    ];
+
+    const draft = createRebaseDraft(commits);
+    expect(draft).toHaveLength(2);
+    expect(validateRebaseDraft(draft, commits.map((c) => c.sha)).hasChanges).toBe(false);
+
+    // Reordering marks plan as changed
+    const reordered = moveRebaseRow(draft, 1, -1);
+    expect(reordered[0].short_sha).toBe('2222222');
+    expect(validateRebaseDraft(reordered, commits.map((c) => c.sha)).hasChanges).toBe(true);
+
+    // Cannot squash the first kept commit
+    const badSquash = draft.map((r, i) => (i === 0 ? { ...r, action: 'squash' as const } : r));
+    expect(validateRebaseDraft(badSquash).valid).toBe(false);
+
+    // Reword + fixup is valid and produces clean plan entries
+    const goodPlan = [
+      { ...draft[0], action: 'reword' as const, newMessage: 'feat: polished' },
+      { ...draft[1], action: 'fixup' as const },
+    ];
+    const validation = validateRebaseDraft(goodPlan);
+    expect(validation).toMatchObject({
+      valid: true,
+      keptCount: 1,
+      squashedCount: 1,
+      droppedCount: 0,
+      hasChanges: true,
+    });
+    expect(toRebasePlanEntries(goodPlan)).toEqual([
+      { sha: '1111111111111111', action: 'reword', new_message: 'feat: polished' },
+      { sha: '2222222222222222', action: 'fixup', new_message: null },
+    ]);
+
+    await expect(api.localGetFileHunks('/repo', 'src/App.tsx')).rejects.toThrow(
+      'Tauri runtime required for local_get_file_hunks',
+    );
+    await expect(api.localApplyHunk('/repo', 'patch', 'stage')).rejects.toThrow(
+      'Tauri runtime required for local_apply_hunk',
+    );
+    await expect(api.localStartInteractiveRebase('/repo', null, [])).rejects.toThrow(
+      'Tauri runtime required for local_start_interactive_rebase',
     );
   });
 });
