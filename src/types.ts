@@ -19,6 +19,8 @@ export type RepoSection =
   | 'wiki'
   | 'insights'
   | 'checks'
+  | 'security'
+  | 'secrets'
   | 'kanban'
   | 'releases'
   | 'controls';
@@ -637,6 +639,52 @@ export interface RebasePlanEntry {
   sha: string;
   action: 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
   new_message: string | null;
+}
+
+export interface SecurityAlertItem {
+  source: 'dependabot' | 'secret_scanning' | 'code_scanning' | string;
+  number: number;
+  state: string;
+  severity: string;
+  title: string;
+  detail: string;
+  location: string;
+  html_url: string;
+  created_at: string;
+  dismissed_reason: string | null;
+}
+
+export interface RepoSecurityBundle {
+  dependabot_status: string;
+  secret_scanning_status: string;
+  code_scanning_status: string;
+  alerts: SecurityAlertItem[];
+}
+
+export interface ActionsSecretItem {
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionsVariableItem {
+  name: string;
+  value: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RepoSecretsBundle {
+  environments: string[];
+  secrets: ActionsSecretItem[];
+  variables: ActionsVariableItem[];
+}
+
+export interface BatchRepoOpResult {
+  target: string;
+  ok: boolean;
+  message: string;
+  elapsed_ms: number;
 }
 
 export interface SearchCandidate {

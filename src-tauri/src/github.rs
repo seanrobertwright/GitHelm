@@ -1,15 +1,16 @@
 use crate::models::{
-    CheckRunItem, CloudFileContent, CodeSearchHit, CommentItem, CommitDetail, CommitSummary,
-    ContributorItem, DiscussionCategory, DiscussionComment, DiscussionItem, DiscussionsBundle,
-    FileEntry, GeneratedReleaseNotes, GistItem, IssueItem, LabelInfo, LanguageShare,
-    MilestoneInfo, NotificationItem,
-    PrDetail, PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem,
-    RepoInsightsBundle, RepoRefItem, RepoSocialState, RepoSummary, UserEventItem, UserProfile,
-    UserProfileBundle, WikiPage, WorkflowArtifactItem, WorkflowDefinitionItem,
-    WorkflowDispatchInput, WorkflowDispatchSchema, WorkflowJobItem, WorkflowJobLogResponse,
-    WorkflowRunItem, WorkflowStepItem,
+    ActionsSecretItem, ActionsVariableItem, BatchRepoOpResult, CheckRunItem, CloudFileContent,
+    CodeSearchHit, CommentItem, CommitDetail, CommitSummary, ContributorItem, DiscussionCategory,
+    DiscussionComment, DiscussionItem, DiscussionsBundle, FileEntry, GeneratedReleaseNotes,
+    GistItem, IssueItem, LabelInfo, LanguageShare, MilestoneInfo, NotificationItem, PrDetail,
+    PrFileDiff, RateLimitInfo, ReactionCounts, ReleaseAsset, ReleaseItem, RepoInsightsBundle,
+    RepoRefItem, RepoSecretsBundle, RepoSecurityBundle, RepoSocialState, RepoSummary,
+    SecurityAlertItem, UserEventItem, UserProfile, UserProfileBundle, WikiPage,
+    WorkflowArtifactItem, WorkflowDefinitionItem, WorkflowDispatchInput, WorkflowDispatchSchema,
+    WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem, WorkflowStepItem,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use crypto_box::{aead::OsRng, PublicKey};
 use reqwest::{Client, Method, Response};
 use serde_json::Value;
 use std::sync::Mutex;
@@ -2352,6 +2353,462 @@ impl GitHubApi {
         });
         Ok(pages)
     }
+
+    // ------------------------------------------------------------------------
+    // Wave 10: Security Triage, Actions Secrets & Variables, Batch Topics
+    // ------------------------------------------------------------------------
+
+    pub async fn get_repo_security_bundle(
+        &self,
+        owner: &str,
+        repo: &str,
+        state_filter: Option<&str>,
+        token: &str,
+    ) -> Result<RepoSecurityBundle, String> {
+        let st = state_filter.unwrap_or("open");
+        let dep_url = if st == "all" {
+            format!("https://api.github.com/repos/{owner}/{repo}/dependabot/alerts?per_page=50")
+        } else {
+            format!(
+                "https://api.github.com/repos/{owner}/{repo}/dependabot/alerts?state={}&per_page=50",
+                urlencoding_simple(st)
+            )
+        };
+        let sec_state = if st == "dismissed" { "resolved" } else { st };
+        let sec_url = if st == "all" {
+            format!(
+                "https://api.github.com/repos/{owner}/{repo}/secret-scanning/alerts?per_page=50"
+            )
+        } else {
+            format!(
+                "https://api.github.com/repos/{owner}/{repo}/secret-scanning/alerts?state={}&per_page=50",
+                urlencoding_simple(sec_state)
+            )
+        };
+        let code_url = if st == "all" {
+            format!("https://api.github.com/repos/{owner}/{repo}/code-scanning/alerts?per_page=50")
+        } else {
+            format!(
+                "https://api.github.com/repos/{owner}/{repo}/code-scanning/alerts?state={}&per_page=50",
+                urlencoding_simple(st)
+            )
+        };
+
+        let (dep_res, sec_res, code_res) = tokio::join!(
+            self.request_json(Method::GET, &dep_url, Some(token), None),
+            self.request_json(Method::GET, &sec_url, Some(token), None),
+            self.request_json(Method::GET, &code_url, Some(token), None),
+        );
+
+        let mut alerts = Vec::new();
+        let dependabot_status = match dep_res {
+            Ok(v) => {
+                let parsed = parse_dependabot_alerts(&v);
+                let count = parsed.len();
+                alerts.extend(parsed);
+                format!("ok ({count})")
+            }
+            Err(e) => summarize_security_status(&e),
+        };
+        let secret_scanning_status = match sec_res {
+            Ok(v) => {
+                let parsed = parse_secret_scanning_alerts(&v);
+                let count = parsed.len();
+                alerts.extend(parsed);
+                format!("ok ({count})")
+            }
+            Err(e) => summarize_security_status(&e),
+        };
+        let code_scanning_status = match code_res {
+            Ok(v) => {
+                let parsed = parse_code_scanning_alerts(&v);
+                let count = parsed.len();
+                alerts.extend(parsed);
+                format!("ok ({count})")
+            }
+            Err(e) => summarize_security_status(&e),
+        };
+
+        alerts.sort_by(|a, b| {
+            severity_rank(&a.severity)
+                .cmp(&severity_rank(&b.severity))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+
+        Ok(RepoSecurityBundle {
+            dependabot_status,
+            secret_scanning_status,
+            code_scanning_status,
+            alerts,
+        })
+    }
+
+    pub async fn update_security_alert(
+        &self,
+        owner: &str,
+        repo: &str,
+        source: &str,
+        number: u64,
+        state: &str,
+        reason: Option<&str>,
+        comment: Option<&str>,
+        token: &str,
+    ) -> Result<String, String> {
+        let (url, body) = match source {
+            "dependabot" => {
+                let url = format!(
+                    "https://api.github.com/repos/{owner}/{repo}/dependabot/alerts/{number}"
+                );
+                let mut payload = serde_json::json!({ "state": state });
+                if state == "dismissed" {
+                    if let Some(r) = reason.filter(|s| !s.trim().is_empty()) {
+                        payload["dismissed_reason"] = Value::String(r.to_string());
+                    }
+                    if let Some(c) = comment.filter(|s| !s.trim().is_empty()) {
+                        payload["dismissed_comment"] = Value::String(c.to_string());
+                    }
+                }
+                (url, payload)
+            }
+            "secret_scanning" => {
+                let url = format!(
+                    "https://api.github.com/repos/{owner}/{repo}/secret-scanning/alerts/{number}"
+                );
+                let normalized_state = if state == "dismissed" {
+                    "resolved"
+                } else {
+                    state
+                };
+                let mut payload = serde_json::json!({ "state": normalized_state });
+                if normalized_state == "resolved" {
+                    if let Some(r) = reason.filter(|s| !s.trim().is_empty()) {
+                        payload["resolution"] = Value::String(r.to_string());
+                    }
+                    if let Some(c) = comment.filter(|s| !s.trim().is_empty()) {
+                        payload["resolution_comment"] = Value::String(c.to_string());
+                    }
+                }
+                (url, payload)
+            }
+            "code_scanning" => {
+                let url = format!(
+                    "https://api.github.com/repos/{owner}/{repo}/code-scanning/alerts/{number}"
+                );
+                let mut payload = serde_json::json!({ "state": state });
+                if state == "dismissed" {
+                    if let Some(r) = reason.filter(|s| !s.trim().is_empty()) {
+                        payload["dismissed_reason"] = Value::String(r.to_string());
+                    }
+                    if let Some(c) = comment.filter(|s| !s.trim().is_empty()) {
+                        payload["dismissed_comment"] = Value::String(c.to_string());
+                    }
+                }
+                (url, payload)
+            }
+            _ => return Err(format!("Unsupported security alert source: {source}")),
+        };
+
+        self.request_json(Method::PATCH, &url, Some(token), Some(body))
+            .await?;
+        Ok(format!("Updated {source} alert #{number} → {state}"))
+    }
+
+    pub async fn get_repo_secrets_bundle(
+        &self,
+        owner: &str,
+        repo: &str,
+        environment: Option<&str>,
+        token: &str,
+    ) -> Result<RepoSecretsBundle, String> {
+        let env_url = format!("https://api.github.com/repos/{owner}/{repo}/environments");
+        let (secrets_url, vars_url) = match environment.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(env_name) => {
+                let enc = urlencoding_simple(env_name);
+                (
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/environments/{enc}/secrets?per_page=100"
+                    ),
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/environments/{enc}/variables?per_page=100"
+                    ),
+                )
+            }
+            None => (
+                format!("https://api.github.com/repos/{owner}/{repo}/actions/secrets?per_page=100"),
+                format!(
+                    "https://api.github.com/repos/{owner}/{repo}/actions/variables?per_page=100"
+                ),
+            ),
+        };
+
+        let (env_res, sec_res, var_res) = tokio::join!(
+            self.request_json(Method::GET, &env_url, Some(token), None),
+            self.request_json(Method::GET, &secrets_url, Some(token), None),
+            self.request_json(Method::GET, &vars_url, Some(token), None),
+        );
+
+        let environments: Vec<String> = env_res
+            .ok()
+            .and_then(|v| v.get("environments").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| str_field(&e, "name"))
+            .filter(|n| !n.is_empty())
+            .collect();
+
+        let secrets_val = sec_res?;
+        let secrets: Vec<ActionsSecretItem> = secrets_val
+            .get("secrets")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| ActionsSecretItem {
+                name: str_field(&s, "name"),
+                created_at: str_field(&s, "created_at"),
+                updated_at: str_field(&s, "updated_at"),
+            })
+            .collect();
+
+        let variables: Vec<ActionsVariableItem> = var_res
+            .ok()
+            .and_then(|v| v.get("variables").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| ActionsVariableItem {
+                name: str_field(&v, "name"),
+                value: str_field(&v, "value"),
+                created_at: str_field(&v, "created_at"),
+                updated_at: str_field(&v, "updated_at"),
+            })
+            .collect();
+
+        Ok(RepoSecretsBundle {
+            environments,
+            secrets,
+            variables,
+        })
+    }
+
+    pub async fn upsert_actions_secret(
+        &self,
+        owner: &str,
+        repo: &str,
+        environment: Option<&str>,
+        name: &str,
+        plaintext_value: &str,
+        token: &str,
+    ) -> Result<String, String> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err("Secret name is required.".to_string());
+        }
+        let (pk_url, put_url) = match environment.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(env_name) => {
+                let enc_env = urlencoding_simple(env_name);
+                let enc_name = urlencoding_simple(clean_name);
+                (
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/environments/{enc_env}/secrets/public-key"
+                    ),
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/environments/{enc_env}/secrets/{enc_name}"
+                    ),
+                )
+            }
+            None => {
+                let enc_name = urlencoding_simple(clean_name);
+                (
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/actions/secrets/public-key"
+                    ),
+                    format!(
+                        "https://api.github.com/repos/{owner}/{repo}/actions/secrets/{enc_name}"
+                    ),
+                )
+            }
+        };
+
+        let pk_json = self
+            .request_json(Method::GET, &pk_url, Some(token), None)
+            .await?;
+        let key_id = str_field(&pk_json, "key_id");
+        let public_key = str_field(&pk_json, "key");
+        if key_id.is_empty() || public_key.is_empty() {
+            return Err("GitHub returned an incomplete Actions public key.".to_string());
+        }
+
+        let encrypted_value = seal_github_secret(&public_key, plaintext_value)?;
+        let body = serde_json::json!({
+            "encrypted_value": encrypted_value,
+            "key_id": key_id,
+        });
+        self.request_json(Method::PUT, &put_url, Some(token), Some(body))
+            .await?;
+        Ok(format!("Encrypted and saved secret {clean_name}"))
+    }
+
+    pub async fn delete_actions_secret(
+        &self,
+        owner: &str,
+        repo: &str,
+        environment: Option<&str>,
+        name: &str,
+        token: &str,
+    ) -> Result<String, String> {
+        let enc_name = urlencoding_simple(name.trim());
+        let url = match environment.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(env_name) => format!(
+                "https://api.github.com/repos/{owner}/{repo}/environments/{}/secrets/{enc_name}",
+                urlencoding_simple(env_name)
+            ),
+            None => {
+                format!("https://api.github.com/repos/{owner}/{repo}/actions/secrets/{enc_name}")
+            }
+        };
+        self.request_json(Method::DELETE, &url, Some(token), None)
+            .await?;
+        Ok(format!("Deleted secret {}", name.trim()))
+    }
+
+    pub async fn upsert_actions_variable(
+        &self,
+        owner: &str,
+        repo: &str,
+        environment: Option<&str>,
+        name: &str,
+        value: &str,
+        is_update: bool,
+        token: &str,
+    ) -> Result<String, String> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err("Variable name is required.".to_string());
+        }
+        let body = serde_json::json!({
+            "name": clean_name,
+            "value": value,
+        });
+        let (method, url) = match (environment.map(str::trim).filter(|s| !s.is_empty()), is_update)
+        {
+            (Some(env_name), true) => (
+                Method::PATCH,
+                format!(
+                    "https://api.github.com/repos/{owner}/{repo}/environments/{}/variables/{}",
+                    urlencoding_simple(env_name),
+                    urlencoding_simple(clean_name)
+                ),
+            ),
+            (Some(env_name), false) => (
+                Method::POST,
+                format!(
+                    "https://api.github.com/repos/{owner}/{repo}/environments/{}/variables",
+                    urlencoding_simple(env_name)
+                ),
+            ),
+            (None, true) => (
+                Method::PATCH,
+                format!(
+                    "https://api.github.com/repos/{owner}/{repo}/actions/variables/{}",
+                    urlencoding_simple(clean_name)
+                ),
+            ),
+            (None, false) => (
+                Method::POST,
+                format!("https://api.github.com/repos/{owner}/{repo}/actions/variables"),
+            ),
+        };
+        self.request_json(method, &url, Some(token), Some(body))
+            .await?;
+        Ok(format!("Saved variable {clean_name}"))
+    }
+
+    pub async fn delete_actions_variable(
+        &self,
+        owner: &str,
+        repo: &str,
+        environment: Option<&str>,
+        name: &str,
+        token: &str,
+    ) -> Result<String, String> {
+        let enc_name = urlencoding_simple(name.trim());
+        let url = match environment.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(env_name) => format!(
+                "https://api.github.com/repos/{owner}/{repo}/environments/{}/variables/{enc_name}",
+                urlencoding_simple(env_name)
+            ),
+            None => {
+                format!("https://api.github.com/repos/{owner}/{repo}/actions/variables/{enc_name}")
+            }
+        };
+        self.request_json(Method::DELETE, &url, Some(token), None)
+            .await?;
+        Ok(format!("Deleted variable {}", name.trim()))
+    }
+
+    pub async fn batch_update_repo_topics(
+        &self,
+        repos: &[String],
+        add_topics: &[String],
+        remove_topics: &[String],
+        token: &str,
+    ) -> Vec<BatchRepoOpResult> {
+        let mut results = Vec::with_capacity(repos.len());
+        for full_name in repos {
+            let started = std::time::Instant::now();
+            let Some((owner, repo)) = full_name.trim().split_once('/') else {
+                results.push(BatchRepoOpResult {
+                    target: full_name.clone(),
+                    ok: false,
+                    message: "Invalid repo full_name (expected owner/repo)".to_string(),
+                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                });
+                continue;
+            };
+            let url = format!("https://api.github.com/repos/{owner}/{repo}/topics");
+            let current = match self.request_json(Method::GET, &url, Some(token), None).await {
+                Ok(v) => v
+                    .get("names")
+                    .and_then(|a| a.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                Err(e) => {
+                    results.push(BatchRepoOpResult {
+                        target: full_name.clone(),
+                        ok: false,
+                        message: e,
+                        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    });
+                    continue;
+                }
+            };
+
+            let merged = merge_repo_topics(&current, add_topics, remove_topics);
+            let body = serde_json::json!({ "names": merged });
+            match self
+                .request_json(Method::PUT, &url, Some(token), Some(body))
+                .await
+            {
+                Ok(_) => results.push(BatchRepoOpResult {
+                    target: full_name.clone(),
+                    ok: true,
+                    message: format!("Topics updated ({} total)", merged.len()),
+                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                }),
+                Err(e) => results.push(BatchRepoOpResult {
+                    target: full_name.clone(),
+                    ok: false,
+                    message: e,
+                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                }),
+            }
+        }
+        results
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -2863,6 +3320,212 @@ fn urlencoding_simple(input: &str) -> String {
         } else {
             out.push_str(&format!("%{:02X}", b));
         }
+    }
+    out
+}
+
+pub fn seal_github_secret(public_key_b64: &str, secret_value: &str) -> Result<String, String> {
+    let raw_key = STANDARD
+        .decode(public_key_b64.trim())
+        .map_err(|e| format!("Invalid base64 public key: {e}"))?;
+    let key_bytes: [u8; 32] = raw_key
+        .try_into()
+        .map_err(|_| "GitHub Actions public key must be 32 bytes.".to_string())?;
+    let pk = PublicKey::from(key_bytes);
+    let sealed = pk
+        .seal(&mut OsRng, secret_value.as_bytes())
+        .map_err(|e| format!("Sealed-box encryption failed: {e}"))?;
+    Ok(STANDARD.encode(sealed))
+}
+
+fn summarize_security_status(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("403") || lower.contains("not enabled") || lower.contains("disabled") {
+        "disabled or missing scope".to_string()
+    } else if lower.contains("404") {
+        "not enabled".to_string()
+    } else {
+        format!("unavailable: {}", err.chars().take(80).collect::<String>())
+    }
+}
+
+fn severity_rank(severity: &str) -> u8 {
+    match severity.to_ascii_lowercase().as_str() {
+        "critical" => 0,
+        "high" | "error" => 1,
+        "medium" | "warning" => 2,
+        "low" => 3,
+        _ => 4,
+    }
+}
+
+pub fn parse_dependabot_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let pkg = item
+                .pointer("/dependency/package/name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("dependency");
+            let eco = item
+                .pointer("/dependency/package/ecosystem")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let summary = item
+                .pointer("/security_advisory/summary")
+                .and_then(|x| x.as_str())
+                .unwrap_or("Dependabot security alert");
+            let severity = item
+                .pointer("/security_vulnerability/severity")
+                .or_else(|| item.pointer("/security_advisory/severity"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("medium")
+                .to_ascii_lowercase();
+            let manifest = item
+                .pointer("/dependency/manifest_path")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let detail = if eco.is_empty() {
+                format!("{pkg} — {summary}")
+            } else {
+                format!("{pkg} ({eco}) — {summary}")
+            };
+            SecurityAlertItem {
+                source: "dependabot".to_string(),
+                number: item.get("number").and_then(|x| x.as_u64()).unwrap_or(0),
+                state: str_field(&item, "state"),
+                severity,
+                title: summary.to_string(),
+                detail,
+                location: manifest.to_string(),
+                html_url: str_field(&item, "html_url"),
+                created_at: str_field(&item, "created_at"),
+                dismissed_reason: item
+                    .get("dismissed_reason")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            }
+        })
+        .collect()
+}
+
+pub fn parse_secret_scanning_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let label = str_field(&item, "secret_type_display_name");
+            let secret_type = str_field(&item, "secret_type");
+            let title = if !label.is_empty() {
+                label
+            } else if !secret_type.is_empty() {
+                secret_type
+            } else {
+                "Exposed secret detected".to_string()
+            };
+            let validity = str_field(&item, "validity");
+            let detail = if validity.is_empty() {
+                "Secret scanning detected a potential credential leak".to_string()
+            } else {
+                format!("Validity: {validity}")
+            };
+            SecurityAlertItem {
+                source: "secret_scanning".to_string(),
+                number: item.get("number").and_then(|x| x.as_u64()).unwrap_or(0),
+                state: str_field(&item, "state"),
+                severity: "critical".to_string(),
+                title,
+                detail,
+                location: str_field(&item, "locations_url"),
+                html_url: str_field(&item, "html_url"),
+                created_at: str_field(&item, "created_at"),
+                dismissed_reason: item
+                    .get("resolution")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            }
+        })
+        .collect()
+}
+
+pub fn parse_code_scanning_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let rule_desc = item
+                .pointer("/rule/description")
+                .or_else(|| item.pointer("/rule/name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("Code scanning finding");
+            let tool = item
+                .pointer("/tool/name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("CodeQL");
+            let severity = item
+                .pointer("/rule/security_severity_level")
+                .or_else(|| item.pointer("/rule/severity"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("warning")
+                .to_ascii_lowercase();
+            let path = item
+                .pointer("/most_recent_instance/location/path")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let line = item
+                .pointer("/most_recent_instance/location/start_line")
+                .and_then(|x| x.as_u64());
+            let location = match (path.is_empty(), line) {
+                (false, Some(l)) => format!("{path}:{l}"),
+                (false, None) => path.to_string(),
+                _ => String::new(),
+            };
+            let msg = item
+                .pointer("/most_recent_instance/message/text")
+                .and_then(|x| x.as_str())
+                .unwrap_or(rule_desc);
+            SecurityAlertItem {
+                source: "code_scanning".to_string(),
+                number: item.get("number").and_then(|x| x.as_u64()).unwrap_or(0),
+                state: str_field(&item, "state"),
+                severity,
+                title: rule_desc.to_string(),
+                detail: format!("[{tool}] {msg}"),
+                location,
+                html_url: str_field(&item, "html_url"),
+                created_at: str_field(&item, "created_at"),
+                dismissed_reason: item
+                    .get("dismissed_reason")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            }
+        })
+        .collect()
+}
+
+pub fn merge_repo_topics(
+    existing: &[String],
+    add_topics: &[String],
+    remove_topics: &[String],
+) -> Vec<String> {
+    let remove_set: std::collections::HashSet<String> = remove_topics
+        .iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for t in existing.iter().chain(add_topics.iter()) {
+        let norm = t.trim().to_ascii_lowercase();
+        if norm.is_empty() || remove_set.contains(&norm) || !seen.insert(norm.clone()) {
+            continue;
+        }
+        out.push(norm);
     }
     out
 }

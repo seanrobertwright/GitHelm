@@ -2,7 +2,7 @@ use crate::blood_engine::scan_roots_with_blood;
 use crate::models::{
     LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalFileHunksResponse,
     LocalRebaseCommitItem, LocalRebaseState, LocalRemoteItem, LocalRepoStatus, LocalStashEntry,
-    LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
+    LocalTagItem, LocalWorktreeItem, RebasePlanEntry, BatchRepoOpResult,
 };
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1259,4 +1259,43 @@ pub async fn abort_rebase(repo_path: &str) -> Result<String, String> {
 pub async fn skip_rebase(repo_path: &str) -> Result<String, String> {
     run_git(repo_path, &["rebase", "--skip"]).await?;
     Ok("Skipped conflicting commit in rebase.".to_string())
+}
+
+pub async fn batch_fetch_repos(repo_paths: &[String]) -> Vec<BatchRepoOpResult> {
+    let mut handles = Vec::with_capacity(repo_paths.len());
+    for path in repo_paths {
+        let p = path.clone();
+        handles.push(tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            match run_git(&p, &["fetch", "--all", "--prune"]).await {
+                Ok(out) => {
+                    let msg = out.trim();
+                    BatchRepoOpResult {
+                        target: p,
+                        ok: true,
+                        message: if msg.is_empty() {
+                            "Fetched all remotes".to_string()
+                        } else {
+                            msg.lines().take(3).collect::<Vec<_>>().join(" | ")
+                        },
+                        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    }
+                }
+                Err(e) => BatchRepoOpResult {
+                    target: p,
+                    ok: false,
+                    message: e,
+                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+            }
+        }));
+    }
+
+    let mut results = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(res) = h.await {
+            results.push(res);
+        }
+    }
+    results
 }

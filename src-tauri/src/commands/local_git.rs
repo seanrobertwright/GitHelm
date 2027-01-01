@@ -1,6 +1,6 @@
 use crate::models::{
-    LocalCommitItem, LocalFileHunksResponse, LocalRebaseState, LocalRemoteItem, LocalRepoStatus,
-    LocalStashEntry, LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
+    BatchRepoOpResult, LocalCommitItem, LocalFileHunksResponse, LocalRebaseState, LocalRemoteItem,
+    LocalRepoStatus, LocalStashEntry, LocalTagItem, LocalWorktreeItem, RebasePlanEntry,
 };
 use crate::{local_git, AppState};
 use tauri::State;
@@ -302,4 +302,9 @@ pub async fn local_abort_rebase(repo_path: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn local_skip_rebase(repo_path: String) -> Result<String, String> {
     local_git::skip_rebase(&repo_path).await
+}
+
+#[tauri::command]
+pub async fn local_batch_fetch(repo_paths: Vec<String>) -> Result<Vec<BatchRepoOpResult>, String> {
+    Ok(local_git::batch_fetch_repos(&repo_paths).await)
 }

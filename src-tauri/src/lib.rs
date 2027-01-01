@@ -388,6 +388,14 @@ pub fn run() {
             commands::repos::upload_repo_release_asset,
             commands::repos::get_my_gists,
             commands::repos::create_new_gist,
+            commands::repos::get_repo_security_bundle,
+            commands::repos::update_repo_security_alert,
+            commands::repos::get_repo_secrets_bundle,
+            commands::repos::upsert_repo_actions_secret,
+            commands::repos::delete_repo_actions_secret,
+            commands::repos::upsert_repo_actions_variable,
+            commands::repos::delete_repo_actions_variable,
+            commands::repos::batch_update_github_topics,
             commands::git_it::get_git_it_hits,
             commands::git_it::save_git_it_hit,
             commands::git_it::delete_git_it_hit,
@@ -436,6 +444,7 @@ pub fn run() {
             commands::local_git::local_continue_rebase,
             commands::local_git::local_abort_rebase,
             commands::local_git::local_skip_rebase,
+            commands::local_git::local_batch_fetch,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::list_ai_providers,
@@ -961,5 +970,77 @@ index 1111111..2222222 100644
         assert!(!dir.join("scratch.txt").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seals_github_actions_secret_with_nacl_sealed_box_and_parses_security_alerts() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use crypto_box::{aead::OsRng, SecretKey};
+
+        let sk = SecretKey::generate(&mut OsRng);
+        let pk_b64 = STANDARD.encode(sk.public_key().as_bytes());
+        let plaintext = "ghp_super_secret_token_2026";
+        let sealed_b64 = github::seal_github_secret(&pk_b64, plaintext).unwrap();
+        let sealed_bytes = STANDARD.decode(&sealed_b64).unwrap();
+        let decrypted = sk.unseal(&sealed_bytes).unwrap();
+        assert_eq!(String::from_utf8(decrypted).unwrap(), plaintext);
+
+        assert!(github::seal_github_secret("not-valid-base64!!!", "x").is_err());
+        assert!(github::seal_github_secret(&STANDARD.encode([1u8; 16]), "x").is_err());
+
+        let dep_json = serde_json::json!([{
+            "number": 7,
+            "state": "open",
+            "html_url": "https://github.com/o/r/security/dependabot/7",
+            "created_at": "2026-12-30T00:00:00Z",
+            "dependency": {
+                "manifest_path": "package.json",
+                "package": { "name": "lodash", "ecosystem": "npm" }
+            },
+            "security_advisory": { "summary": "Prototype pollution", "severity": "high" }
+        }]);
+        let dep = github::parse_dependabot_alerts(&dep_json);
+        assert_eq!(dep.len(), 1);
+        assert_eq!(dep[0].source, "dependabot");
+        assert_eq!(dep[0].severity, "high");
+        assert_eq!(dep[0].location, "package.json");
+
+        let sec_json = serde_json::json!([{
+            "number": 3,
+            "state": "open",
+            "secret_type": "github_personal_access_token",
+            "secret_type_display_name": "GitHub Personal Access Token",
+            "validity": "active",
+            "html_url": "https://github.com/o/r/security/secret-scanning/3",
+            "created_at": "2026-12-31T00:00:00Z"
+        }]);
+        let sec = github::parse_secret_scanning_alerts(&sec_json);
+        assert_eq!(sec.len(), 1);
+        assert_eq!(sec[0].severity, "critical");
+        assert!(sec[0].detail.contains("active"));
+
+        let code_json = serde_json::json!([{
+            "number": 11,
+            "state": "open",
+            "html_url": "https://github.com/o/r/security/code-scanning/11",
+            "created_at": "2026-12-31T01:00:00Z",
+            "tool": { "name": "CodeQL" },
+            "rule": { "description": "SQL injection", "security_severity_level": "critical" },
+            "most_recent_instance": {
+                "location": { "path": "src/db.rs", "start_line": 42 },
+                "message": { "text": "Unsanitized input in query" }
+            }
+        }]);
+        let code = github::parse_code_scanning_alerts(&code_json);
+        assert_eq!(code.len(), 1);
+        assert_eq!(code[0].location, "src/db.rs:42");
+        assert!(code[0].detail.contains("CodeQL"));
+
+        let merged = github::merge_repo_topics(
+            &["rust".to_string(), "old-topic".to_string()],
+            &["Tauri".to_string(), "rust".to_string()],
+            &["old-topic".to_string()],
+        );
+        assert_eq!(merged, vec!["rust".to_string(), "tauri".to_string()]);
     }
 }
