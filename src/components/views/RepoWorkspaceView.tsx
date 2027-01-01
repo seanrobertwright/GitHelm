@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   CircleDot,
-  Download,
   Edit3,
   ExternalLink,
   Eye,
@@ -45,6 +44,7 @@ import { LocalWorkshopView } from './LocalWorkshopView';
 import { DiscussionsView } from './DiscussionsView';
 import { WikiView } from './WikiView';
 import { InsightsView } from './InsightsView';
+import { ReleaseStudioView } from './ReleaseStudioView';
 import { MarkdownView } from '../common/MarkdownView';
 import { CodeView } from '../common/CodeView';
 import { ReactionBar } from '../common/ReactionBar';
@@ -1451,47 +1451,14 @@ export function RepoWorkspaceView({
 
       {/* SECTION: RELEASES */}
       {section === 'releases' && (
-        <div className="mx-auto w-full max-w-5xl space-y-3 p-6">
-          {releases.length === 0 ? (
-            <div className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-10 text-center text-xs text-[var(--gh-subtle)]">
-              No releases published yet.
-            </div>
-          ) : (
-            releases.map((rel) => (
-              <div
-                key={rel.id}
-                className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-4 text-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-[var(--gh-text)]">
-                    {rel.name} <span className="text-[var(--gh-accent)]">({rel.tag_name})</span>
-                  </h3>
-                  <span className="text-[11px] text-[var(--gh-subtle)]">{rel.published_at.slice(0, 10)}</span>
-                </div>
-                {rel.body && (
-                  <div className="mt-2 max-h-64 overflow-y-auto rounded bg-[var(--gh-panel)] p-3.5">
-                    <MarkdownView content={rel.body} />
-                  </div>
-                )}
-                {rel.assets.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {rel.assets.map((asset) => (
-                      <button
-                        key={asset.name}
-                        type="button"
-                        onClick={() => openExternalUrl(asset.browser_download_url)}
-                        className="flex items-center gap-1.5 rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-3 py-1.5 text-[var(--gh-text)] hover:border-[var(--gh-accent-border)]"
-                      >
-                        <Download className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
-                        <span>{asset.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
+        <ReleaseStudioView
+          owner={owner}
+          repo={repo}
+          signedIn={signedIn}
+          releases={releases}
+          refs={refs}
+          onReleasesChanged={setReleases}
+        />
       )}
 
       {/* SECTION: REPO CONTROLS (Private <-> Public Launch Switch, Fork, Description, Delete) */}

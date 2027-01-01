@@ -485,7 +485,20 @@ export interface ReleaseItem {
   prerelease: boolean;
   published_at: string;
   html_url: string;
+  upload_url?: string;
   assets: ReleaseAsset[];
+}
+
+export interface GeneratedReleaseNotes {
+  name: string;
+  body: string;
+}
+
+export interface LocalTagItem {
+  name: string;
+  short_sha: string;
+  message: string;
+  date: string;
 }
 
 export interface GistItem {

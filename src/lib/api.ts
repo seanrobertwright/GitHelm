@@ -16,6 +16,7 @@ import type {
   DiscussionsBundle,
   EngineTelemetry,
   FileEntry,
+  GeneratedReleaseNotes,
   GistItem,
   GitItDocument,
   GitItHit,
@@ -25,9 +26,11 @@ import type {
   LocalCommitItem,
   LocalRepoStatus,
   LocalStashEntry,
+  LocalTagItem,
   MilestoneInfo,
   NotificationItem,
   PrBundle,
+  ReleaseAsset,
   ReleaseItem,
   RepoInsightsBundle,
   RepoRefItem,
@@ -302,6 +305,68 @@ export const api = {
 
   getReleases: (owner: string, repo: string) =>
     call<ReleaseItem[]>('get_repo_releases', { owner, repo }),
+  generateReleaseNotes: (
+    owner: string,
+    repo: string,
+    tagName: string,
+    targetCommitish?: string,
+    previousTagName?: string,
+  ) =>
+    call<GeneratedReleaseNotes>('generate_repo_release_notes', {
+      owner,
+      repo,
+      tagName,
+      targetCommitish: targetCommitish ?? null,
+      previousTagName: previousTagName ?? null,
+    }),
+  createRelease: (
+    owner: string,
+    repo: string,
+    payload: {
+      tagName: string;
+      name: string;
+      body: string;
+      targetCommitish?: string;
+      draft: boolean;
+      prerelease: boolean;
+    },
+  ) =>
+    call<ReleaseItem>('create_repo_release', {
+      owner,
+      repo,
+      tagName: payload.tagName,
+      name: payload.name,
+      body: payload.body,
+      targetCommitish: payload.targetCommitish ?? null,
+      draft: payload.draft,
+      prerelease: payload.prerelease,
+    }),
+  updateRelease: (
+    owner: string,
+    repo: string,
+    releaseId: number,
+    payload: {
+      tagName?: string;
+      name?: string;
+      body?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+    },
+  ) =>
+    call<ReleaseItem>('update_repo_release', {
+      owner,
+      repo,
+      releaseId,
+      tagName: payload.tagName ?? null,
+      name: payload.name ?? null,
+      body: payload.body ?? null,
+      draft: payload.draft ?? null,
+      prerelease: payload.prerelease ?? null,
+    }),
+  deleteRelease: (owner: string, repo: string, releaseId: number) =>
+    call<void>('delete_repo_release', { owner, repo, releaseId }),
+  uploadReleaseAsset: (uploadUrl: string, filePath: string) =>
+    call<ReleaseAsset>('upload_repo_release_asset', { uploadUrl, filePath }),
   getGists: () => call<GistItem[]>('get_my_gists'),
   createGist: (filename: string, description: string, content: string, isPublic: boolean) =>
     call<GistItem>('create_new_gist', { filename, description, content, public: isPublic }),
@@ -357,6 +422,13 @@ export const api = {
     filePath: string,
     strategy: 'ours' | 'theirs' | 'mark_resolved',
   ) => call<string>('local_resolve_conflict', { repoPath, filePath, strategy }),
+  localListTags: (repoPath: string) => call<LocalTagItem[]>('local_list_tags', { repoPath }),
+  localCreateTag: (repoPath: string, tagName: string, message?: string) =>
+    call<string>('local_create_tag', { repoPath, tagName, message: message ?? null }),
+  localPushTag: (repoPath: string, tagName: string) =>
+    call<string>('local_push_tag', { repoPath, tagName }),
+  localDeleteTag: (repoPath: string, tagName: string) =>
+    call<string>('local_delete_tag', { repoPath, tagName }),
 
   bloodSearch: async (
     query: string,
