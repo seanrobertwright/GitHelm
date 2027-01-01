@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowUpCircle, Bookmark, CheckCircle2, Download, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
+import { ArrowUpCircle, Bookmark, CheckCircle2, ChevronDown, ChevronRight, Download, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
 import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
 import type { AiProviderStatus, AppSettings, UpdateCheckResult, UpdateProgressEvent } from '../../types';
+import { MarkdownView } from '../common/MarkdownView';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -28,6 +29,7 @@ export function SettingsView({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -241,47 +243,54 @@ export function SettingsView({
           className="w-full rounded-md border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-3 py-2 font-mono text-[var(--gh-text)]"
         />
 
-        <div className="space-y-2 border-t border-[var(--gh-border)] pt-3">
+        <div className="space-y-3 border-t border-[var(--gh-border)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px] text-[var(--gh-muted)]">
-              {updateStatusMsg ||
-                (updateInfo?.update_available
-                  ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
-                  : `GitHelm v${updateInfo?.current_version || '0.1.0'} — up to date`)}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  updateInfo?.update_available
+                    ? 'border-[var(--gh-accent-border)] bg-[var(--gh-accent-subtle)] text-[var(--gh-accent)]'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                {updateInfo?.update_available ? (
+                  <ArrowUpCircle className="h-3 w-3" />
+                ) : (
+                  <CheckCircle2 className="h-3 w-3" />
+                )}
+                <span>{updateInfo?.update_available ? 'Update Available' : 'Up to Date'}</span>
+              </span>
+              <span className="text-[var(--gh-muted)]">
+                {updateStatusMsg ||
+                  (updateInfo?.update_available
+                    ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
+                    : `GitHelm v${updateInfo?.current_version || '0.3.0'}`)}
+              </span>
             </div>
+
             <div className="flex items-center gap-2">
               {updateInfo?.update_available && (
-                <>
-                  <button
-                    type="button"
-                    disabled={installingUpdate}
-                    onClick={handleInstallUpdate}
-                    className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
-                  >
-                    {updateInfo.in_app_updater_ready ? (
-                      <Download className="h-3.5 w-3.5" />
-                    ) : (
-                      <ArrowUpCircle className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {installingUpdate
-                        ? updateProgress?.percent != null
-                          ? `Installing (${updateProgress.percent}%)…`
-                          : 'Installing…'
-                        : updateInfo.in_app_updater_ready
-                          ? `Install & Restart v${updateInfo.latest_version}`
-                          : `Update to v${updateInfo.latest_version}`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openExternalUrl(updateInfo.release_url)}
-                    className="rounded-md border border-[var(--gh-border)] bg-[var(--gh-panel)] px-2.5 py-1.5 font-medium text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
-                    title="Open GitHub Release notes in browser"
-                  >
-                    Release Notes ↗
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={installingUpdate}
+                  onClick={handleInstallUpdate}
+                  className="flex items-center gap-1 rounded-md bg-[var(--gh-accent)] px-3 py-1.5 font-semibold text-white hover:bg-[var(--gh-accent-hover)] disabled:opacity-50"
+                >
+                  {updateInfo.in_app_updater_ready ? (
+                    <Download className="h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowUpCircle className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {installingUpdate
+                      ? updateProgress?.percent != null
+                        ? `Installing (${updateProgress.percent}%)…`
+                        : 'Installing…'
+                      : updateInfo.in_app_updater_ready
+                        ? `Install & Restart v${updateInfo.latest_version}`
+                        : `Update to v${updateInfo.latest_version}`}
+                  </span>
+                </button>
               )}
               <button
                 type="button"
@@ -294,9 +303,12 @@ export function SettingsView({
                     onUpdateInfoChange(res);
                     setUpdateStatusMsg(
                       res.update_available
-                        ? `New release found: v${res.latest_version}!`
-                        : res.release_notes || `GitHelm v${res.current_version} is up to date.`,
+                        ? `New release found: v${res.latest_version} (installed: v${res.current_version})`
+                        : `GitHelm v${res.current_version} is up to date.`,
                     );
+                    if (res.update_available) {
+                      setShowReleaseNotes(true);
+                    }
                   } catch (err) {
                     setUpdateStatusMsg(String(err));
                   } finally {
@@ -316,6 +328,40 @@ export function SettingsView({
                 className="h-full bg-[var(--gh-accent)] transition-all duration-200"
                 style={{ width: `${updateProgress.percent ?? 15}%` }}
               />
+            </div>
+          )}
+
+          {updateInfo?.release_notes?.trim() && (
+            <div className="rounded-lg border border-[var(--gh-border)] bg-[var(--gh-canvas)]">
+              <div className="flex items-center justify-between px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => setShowReleaseNotes((prev) => !prev)}
+                  className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--gh-text)] hover:text-[var(--gh-accent)]"
+                >
+                  {showReleaseNotes ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-[var(--gh-accent)]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-[var(--gh-muted)]" />
+                  )}
+                  <span>Release Notes (v{updateInfo.latest_version})</span>
+                </button>
+                {updateInfo.release_url && (
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(updateInfo.release_url)}
+                    className="flex items-center gap-1 text-[11px] text-[var(--gh-muted)] hover:text-[var(--gh-text)]"
+                  >
+                    <span>View on GitHub</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              {showReleaseNotes && (
+                <div className="max-h-64 overflow-y-auto border-t border-[var(--gh-border)] px-4 py-3">
+                  <MarkdownView content={updateInfo.release_notes} />
+                </div>
+              )}
             </div>
           )}
         </div>
