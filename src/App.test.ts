@@ -3,7 +3,11 @@ import tauriConf from '../src-tauri/tauri.conf.json';
 import { parseSideBySidePatch } from './components/views/PrReviewPanel';
 import { toggleSplitSelection } from './App';
 import { inferLanguageFromFilename } from './components/common/CodeView';
-import { highlightCodeHtml } from './components/common/MarkdownView';
+import {
+  highlightCodeHtml,
+  resolveRepoMarkdownUrl,
+  slugifyHeading,
+} from './components/common/MarkdownView';
 import { resolveNavigationChord } from './components/modals/ShortcutsModal';
 import { countConflictMarkers, partitionChangedFiles } from './components/views/LocalWorkshopView';
 import { isValidReleaseTag } from './components/views/ReleaseStudioView';
@@ -97,6 +101,27 @@ describe('CodeView & MarkdownView syntax helpers', () => {
     const escaped = highlightCodeHtml('<script>alert(1)</script>', 'xml');
     expect(escaped).not.toContain('<script>');
     expect(escaped).toContain('&lt;');
+  });
+
+  it('resolves relative Markdown image and link paths against GitHub repo context and slugifies headings', () => {
+    const ctx = { owner: 'sai2fast', repo: 'zword', branch: 'main', filePath: 'README.md' };
+    expect(resolveRepoMarkdownUrl('docs/assets/zword-banner.png', 'image', ctx)).toBe(
+      'https://raw.githubusercontent.com/sai2fast/zword/main/docs/assets/zword-banner.png',
+    );
+    expect(resolveRepoMarkdownUrl('LICENSE', 'link', ctx)).toBe(
+      'https://github.com/sai2fast/zword/blob/main/LICENSE',
+    );
+    expect(resolveRepoMarkdownUrl('https://img.shields.io/badge/Rust-orange', 'image', ctx)).toBe(
+      'https://img.shields.io/badge/Rust-orange',
+    );
+    expect(resolveRepoMarkdownUrl('#quick-start', 'link', ctx)).toBe('#quick-start');
+
+    const nestedCtx = { owner: 'owner', repo: 'repo', branch: 'dev', filePath: 'docs/guide/intro.md' };
+    expect(resolveRepoMarkdownUrl('../assets/diagram.svg', 'image', nestedCtx)).toBe(
+      'https://raw.githubusercontent.com/owner/repo/dev/docs/assets/diagram.svg',
+    );
+
+    expect(slugifyHeading('Quick start & Setup!')).toBe('quick-start-setup');
   });
 });
 
