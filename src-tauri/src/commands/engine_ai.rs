@@ -1,5 +1,6 @@
 use crate::models::{
-    AiProviderStatus, LocalCodeSearchResponse, SearchCandidate, SearchResponse,
+    AiProviderStatus, LocalCodeSearchResponse, LocalSymbolSearchResponse, SearchCandidate,
+    SearchResponse,
 };
 use crate::{ai, blood_engine, updater, AppState};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -44,6 +45,31 @@ pub async fn blood_local_code_search(
         limit.unwrap_or(50),
     )
     .await;
+    if let Ok(mut g) = state.last_search_ms.lock() {
+        *g = ms;
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn blood_symbol_search(
+    query: String,
+    repo_path: Option<String>,
+    limit: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<LocalSymbolSearchResponse, String> {
+    let roots = if let Some(rp) = repo_path.filter(|s| !s.trim().is_empty()) {
+        vec![rp]
+    } else {
+        state
+            .settings
+            .lock()
+            .map_err(|e| e.to_string())?
+            .workspace_roots
+            .clone()
+    };
+    let (res, ms) =
+        blood_engine::run_symbol_search(&query, &roots, limit.unwrap_or(40)).await;
     if let Ok(mut g) = state.last_search_ms.lock() {
         *g = ms;
     }

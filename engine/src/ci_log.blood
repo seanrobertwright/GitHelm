@@ -1,0 +1,93 @@
+namespace githelm_engine
+
+/// Input payload for `githelm-engine ci-excerpt`.
+@derive(std.Json, Eq, Show)
+pub struct CiLogQuery {
+    pub raw_log: str
+    pub max_lines: u64 = 120
+}
+
+/// Extracted CI failure window with ANSI codes stripped.
+@derive(std.Json, Eq, Show)
+pub struct CiLogExcerptResponse {
+    pub ok: bool
+    pub engine: str
+    pub error_count: u64
+    pub excerpt: str
+}
+
+/// Strips ANSI CSI escape sequences (`ESC [ ... letter`) from raw CI log text.
+pub fn strip_ansi_blood(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 27 && i + 1 < n && raw.byte(i + 1) == '[' {
+            i += 2
+            while i < n {
+                let c = raw.byte(i)
+                i += 1
+                if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+                    break
+                }
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (try out.to_str()).ok() ?? raw.clone()
+}
+
+/// Detects whether a stripped CI log line indicates an error or test failure.
+pub fn is_ci_error_line_blood(line: str) -> bool {
+    let lo = std.text.ascii_lower_str(line)
+    lo.contains("##[error]")
+        || lo.contains("error[e")
+        || lo.contains("error:")
+        || lo.contains("panicked at")
+        || lo.contains("assertionerror")
+        || lo.contains("process completed with exit code")
+        || lo.starts_with("fail ")
+        || lo.contains(" failed")
+}
+
+/// Extracts a focused failure window from a raw CI job log.
+pub fn extract_ci_excerpt_blood(raw_log: str, max_lines: u64) -> CiLogExcerptResponse {
+    let clean = strip_ansi_blood(raw_log)
+    let all_lines = clean.lines()
+    let cap = if max_lines == 0 { 120 } else { max_lines }
+    let error_count: u64 = 0
+    let first_err: Option<u64> = .None
+
+    for idx in 0..all_lines.len() {
+        if is_ci_error_line_blood(all_lines[idx].clone()) {
+            error_count += 1
+            if first_err is .None {
+                first_err = .Some(idx)
+            }
+        }
+    }
+
+    let start: u64 = if first_err is .Some(fe) {
+        if fe > 8 { fe - 8 } else { 0 }
+    } else if all_lines.len() > cap {
+        all_lines.len() - cap
+    } else {
+        0
+    }
+
+    let end = std.num.min(all_lines.len(), start + cap)
+    let slice: Vec<str> = []
+    for i in start..end {
+        slice.push(all_lines[i].clone())
+    }
+
+    CiLogExcerptResponse {
+        ok: true,
+        engine: "blood-0.0.29",
+        error_count,
+        excerpt: std.text.join(slice, "\n"),
+    }
+}

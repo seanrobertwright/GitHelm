@@ -1,0 +1,242 @@
+namespace githelm_engine
+
+/// Input payload for `githelm-engine symbols` (cross-repo native symbol indexer).
+@derive(std.Json, Eq, Show)
+pub struct SymbolQuery {
+    pub query: str
+    pub roots: Vec<str>
+    pub limit: u64 = 40
+    pub max_depth: u64 = 6
+}
+
+/// One extracted code symbol (fn/struct/enum/trait/class/interface/type/def/func).
+@derive(std.Json, Eq, Show)
+pub struct SymbolHit {
+    pub repo_name: str
+    pub repo_path: str
+    pub rel_path: str
+    pub line_number: u64
+    pub kind: str
+    pub name: str
+    pub signature: str
+}
+
+/// Full JSON response from `githelm-engine symbols`.
+@derive(std.Json, Eq, Show)
+pub struct SymbolResponse {
+    pub ok: bool
+    pub engine: str
+    pub files_scanned: u64
+    pub symbols: Vec<SymbolHit>
+}
+
+priv fn is_symbol_source_file(name: str) -> bool {
+    let lo = std.text.ascii_lower_str(name)
+    lo.ends_with(".blood")
+        || lo.ends_with(".rs")
+        || lo.ends_with(".ts")
+        || lo.ends_with(".tsx")
+        || lo.ends_with(".js")
+        || lo.ends_with(".jsx")
+        || lo.ends_with(".py")
+        || lo.ends_with(".go")
+}
+
+priv fn read_ident_at(s: str, start: u64) -> str {
+    let i = start
+    while i < s.len() && s.byte(i) == ' ' {
+        i += 1
+    }
+    let beg = i
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '_'
+        if ok {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i > beg { s[beg..i].clone() } else { "" }
+}
+
+priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
+    let t = line.trim()
+    if t.is_empty() || t.starts_with("//") || t.starts_with("#") || t.starts_with("*") {
+        return .None
+    }
+
+    // Strip common visibility/export prefixes
+    let rest = if t.starts_with("export default ") {
+        t[15..t.len()].clone()
+    } else if t.starts_with("export async ") {
+        t[13..t.len()].clone()
+    } else if t.starts_with("export ") {
+        t[7..t.len()].clone()
+    } else if t.starts_with("pub async ") {
+        t[10..t.len()].clone()
+    } else if t.starts_with("pub ") {
+        t[4..t.len()].clone()
+    } else if t.starts_with("priv ") {
+        t[5..t.len()].clone()
+    } else if t.starts_with("async ") {
+        t[6..t.len()].clone()
+    } else {
+        t.clone()
+    }
+
+    if rest.starts_with("fn ") {
+        let name = read_ident_at(rest, 3)
+        if !name.is_empty() { return .Some(("fn", name)) }
+    } else if rest.starts_with("function ") {
+        let name = read_ident_at(rest, 9)
+        if !name.is_empty() { return .Some(("fn", name)) }
+    } else if rest.starts_with("def ") {
+        let name = read_ident_at(rest, 4)
+        if !name.is_empty() { return .Some(("fn", name)) }
+    } else if rest.starts_with("func ") {
+        let name = read_ident_at(rest, 5)
+        if !name.is_empty() { return .Some(("fn", name)) }
+    } else if rest.starts_with("struct ") {
+        let name = read_ident_at(rest, 7)
+        if !name.is_empty() { return .Some(("struct", name)) }
+    } else if rest.starts_with("enum ") {
+        let name = read_ident_at(rest, 5)
+        if !name.is_empty() { return .Some(("enum", name)) }
+    } else if rest.starts_with("trait ") {
+        let name = read_ident_at(rest, 6)
+        if !name.is_empty() { return .Some(("trait", name)) }
+    } else if rest.starts_with("interface ") {
+        let name = read_ident_at(rest, 10)
+        if !name.is_empty() { return .Some(("interface", name)) }
+    } else if rest.starts_with("class ") {
+        let name = read_ident_at(rest, 6)
+        if !name.is_empty() { return .Some(("class", name)) }
+    } else if rest.starts_with("type ") {
+        let name = read_ident_at(rest, 5)
+        if !name.is_empty() { return .Some(("type", name)) }
+    }
+    .None
+}
+
+priv struct SymCfg {
+    needle: str
+    cap: u64
+    max_depth: u64
+}
+
+priv fn scan_file_symbols(
+    scope: GrepScope,
+    rel_path: str,
+    text: str,
+    cfg: SymCfg,
+    mut hits: Vec<SymbolHit>,
+) {
+    let line_no: u64 = 1
+    for line in text.lines() {
+        if hits.len() >= cfg.cap {
+            break
+        }
+        if extract_symbol_from_line(line) is .Some((kind, name)) {
+            let matches = cfg.needle.is_empty()
+                || std.text.ascii_lower_str(name).contains(cfg.needle)
+            if matches {
+                hits.push(SymbolHit {
+                    repo_name: scope.repo_name.clone(),
+                    repo_path: scope.repo_path.clone(),
+                    rel_path: rel_path.clone(),
+                    line_number: line_no,
+                    kind,
+                    name,
+                    signature: trim_snippet(line),
+                })
+            }
+        }
+        line_no += 1
+    }
+}
+
+priv fn walk_symbol_dir(
+    dir: str,
+    scope: GrepScope,
+    cfg: SymCfg,
+    depth: u64,
+    mut files_scanned: u64,
+    mut hits: Vec<SymbolHit>,
+) needs { std.sys.Fs } {
+    if depth > cfg.max_depth || hits.len() >= cfg.cap {
+        return
+    }
+    let entries_opt = (try std.sys.Fs.list(dir)).ok()
+    let .Some(entries) = entries_opt else { return }
+
+    for entry in entries {
+        if hits.len() >= cfg.cap {
+            break
+        }
+        if entry.kind is .Dir {
+            if grep_skip_dir(entry.name) {
+                continue
+            }
+            let child = std.path.join(dir, entry.name)
+            let next_scope = GrepScope {
+                repo_name: scope.repo_name.clone(),
+                repo_path: scope.repo_path.clone(),
+            }
+            if depth == 0 {
+                let git_head = std.path.join(std.path.join(child, ".git"), "HEAD")
+                let is_repo = (try std.sys.Fs.exists(git_head)).ok() ?? false
+                if is_repo {
+                    next_scope = GrepScope {
+                        repo_name: entry.name.clone(),
+                        repo_path: child.clone(),
+                    }
+                }
+            }
+            walk_symbol_dir(child, next_scope, cfg, depth + 1, mut files_scanned, mut hits)
+        } else if entry.kind is .File {
+            if !is_symbol_source_file(entry.name) {
+                continue
+            }
+            let full = std.path.join(dir, entry.name)
+            let text_opt = (try std.sys.Fs.read_text(full)).ok()
+            if text_opt is .Some(text) {
+                files_scanned += 1
+                let rel = grep_rel_path(scope.repo_path, full)
+                scan_file_symbols(scope, rel, text, cfg, mut hits)
+            }
+        }
+    }
+}
+
+/// Extracts and filters code symbols across local workspace roots.
+pub fn run_symbol_search(req: SymbolQuery) -> SymbolResponse needs { std.sys.Fs } {
+    let needle = std.text.ascii_lower_str(req.query.trim())
+    let cap = if req.limit == 0 { 40 } else { req.limit }
+    let max_depth = if req.max_depth == 0 { 6 } else { req.max_depth }
+    let cfg = SymCfg { needle, cap, max_depth }
+
+    let files_scanned: u64 = 0
+    let hits: Vec<SymbolHit> = []
+
+    for root in req.roots {
+        if hits.len() >= cap {
+            break
+        }
+        let scope = GrepScope {
+            repo_name: grep_basename(root),
+            repo_path: root.clone(),
+        }
+        walk_symbol_dir(root, scope, cfg, 0, mut files_scanned, mut hits)
+    }
+
+    SymbolResponse {
+        ok: true,
+        engine: "blood-0.0.29",
+        files_scanned,
+        symbols: hits,
+    }
+}

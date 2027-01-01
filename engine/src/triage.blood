@@ -1,0 +1,107 @@
+namespace githelm_engine
+
+/// Input payload for `githelm-engine triage-notif`.
+@derive(std.Json, Eq, Show)
+pub struct NotificationTriageQuery {
+    pub reason: str
+    pub title: str
+    pub kind: str
+}
+
+/// Classified notification bucket and priority score.
+@derive(std.Json, Eq, Show)
+pub struct NotificationTriageResult {
+    pub ok: bool
+    pub engine: str
+    pub bucket: str
+    pub priority: u64
+}
+
+/// Input payload for `githelm-engine semver-cmp`.
+@derive(std.Json, Eq, Show)
+pub struct SemverCompareQuery {
+    pub current: str
+    pub latest: str
+}
+
+/// Semver comparison result.
+@derive(std.Json, Eq, Show)
+pub struct SemverCompareResult {
+    pub ok: bool
+    pub engine: str
+    pub is_newer: bool
+}
+
+/// Classifies a GitHub notification into a priority bucket (review_requested, mention, ci_failure, bot, general).
+pub fn classify_notification_blood(reason: str, title: str, kind: str) -> NotificationTriageResult {
+    let r = std.text.ascii_lower_str(reason.trim())
+    let t = std.text.ascii_lower_str(title.trim())
+    let k = std.text.ascii_lower_str(kind.trim())
+
+    let bucket: str = "general"
+    let priority: u64 = 50
+    if r == "review_requested" {
+        bucket = "review_requested"
+        priority = 100
+    } else if r == "mention" || r == "team_mention" || r == "assign" {
+        bucket = "mention"
+        priority = 90
+    } else if k == "checksuite" || r == "ci_activity" || t.contains("workflow run failed") {
+        bucket = "ci_failure"
+        priority = 80
+    } else if t.contains("dependabot") || t.contains("renovate") || t.contains("bump ") {
+        bucket = "bot"
+        priority = 20
+    }
+
+    NotificationTriageResult {
+        ok: true,
+        engine: "blood-0.0.29",
+        bucket,
+        priority,
+    }
+}
+
+priv fn parse_semver_triple(raw: str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim()
+    let no_v = if s.starts_with("v") || s.starts_with("V") {
+        s[1..s.len()].clone()
+    } else {
+        s
+    }
+    let core = if (try no_v.find("-")).ok() is .Some(dash) {
+        no_v[0..dash].clone()
+    } else if (try no_v.find("+")).ok() is .Some(plus) {
+        no_v[0..plus].clone()
+    } else {
+        no_v
+    }
+    let parts = core.split(".")
+    if parts.len() < 3 {
+        return .None
+    }
+    let major = (try std.num.parse_u64(parts[0].clone())).ok()
+    let minor = (try std.num.parse_u64(parts[1].clone())).ok()
+    let patch = (try std.num.parse_u64(parts[2].clone())).ok()
+    if major is .Some(maj) && minor is .Some(min) && patch is .Some(pat) {
+        .Some((maj, min, pat))
+    } else {
+        .None
+    }
+}
+
+/// Returns true if `latest` is strictly greater than `current` in semantic versioning.
+pub fn is_newer_semver_blood(current: str, latest: str) -> bool {
+    let c_opt = parse_semver_triple(current)
+    let l_opt = parse_semver_triple(latest)
+    if c_opt is .Some((cmaj, cmin, cpat)) && l_opt is .Some((lmaj, lmin, lpat)) {
+        if lmaj != cmaj {
+            return lmaj > cmaj
+        }
+        if lmin != cmin {
+            return lmin > cmin
+        }
+        return lpat > cpat
+    }
+    false
+}

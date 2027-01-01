@@ -447,6 +447,7 @@ pub fn run() {
             commands::local_git::local_batch_fetch,
             commands::engine_ai::blood_fuzzy_search,
             commands::engine_ai::blood_local_code_search,
+            commands::engine_ai::blood_symbol_search,
             commands::engine_ai::list_ai_providers,
             commands::engine_ai::ask_githelm_ai,
             commands::engine_ai::diagnose_ci_failure,
@@ -1042,5 +1043,40 @@ index 1111111..2222222 100644
             &["old-topic".to_string()],
         );
         assert_eq!(merged, vec!["rust".to_string(), "tauri".to_string()]);
+    }
+
+    #[test]
+    fn fallback_symbol_search_extracts_rust_and_ts_symbols() {
+        let dir = std::env::temp_dir().join(format!(
+            "githelm-wave11-sym-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/engine.rs"),
+            "pub struct BloodServeWorker {}\npub fn invoke_blood_serve() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/view.ts"),
+            "export interface HelmSymbol {}\nexport async function jumpToSymbol() {}\n",
+        )
+        .unwrap();
+
+        let res = blood_engine::fallback_symbol_search(
+            "blood",
+            &[dir.to_string_lossy().to_string()],
+            20,
+        );
+        assert!(res.ok);
+        assert_eq!(res.files_scanned, 2);
+        assert_eq!(res.symbols.len(), 2);
+        assert_eq!(res.symbols[0].kind, "struct");
+        assert_eq!(res.symbols[0].name, "BloodServeWorker");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

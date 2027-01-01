@@ -1,0 +1,227 @@
+namespace githelm_engine
+
+/// One file entry parsed from `git status --porcelain=v1 -b`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedFileChange {
+    pub path: str
+    pub status: str
+    pub staged: bool
+}
+
+/// Structured result of `git status --porcelain=v1 -b`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedGitStatus {
+    pub ok: bool
+    pub engine: str
+    pub ahead: u64
+    pub behind: u64
+    pub files: Vec<ParsedFileChange>
+}
+
+/// One unified-diff hunk with a self-contained patch ready for `git apply`.
+@derive(std.Json, Eq, Show)
+pub struct ParsedDiffHunk {
+    pub index: u64
+    pub header: str
+    pub old_start: u64
+    pub old_lines: u64
+    pub new_start: u64
+    pub new_lines: u64
+    pub additions: u64
+    pub deletions: u64
+    pub lines: Vec<str>
+    pub patch: str
+}
+
+/// Result of splitting a single-file unified diff into hunks.
+@derive(std.Json, Eq, Show)
+pub struct ParsedHunksResponse {
+    pub ok: bool
+    pub engine: str
+    pub hunks: Vec<ParsedDiffHunk>
+}
+
+priv fn parse_u64_prefix(s: str) -> u64 {
+    let t = s.trim()
+    let end: u64 = 0
+    while end < t.len() {
+        let b = t.byte(end)
+        if b >= '0' && b <= '9' {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end == 0 { return 0 }
+    (try std.num.parse_u64(t[0..end].clone())).ok() ?? 0
+}
+
+priv fn parse_hunk_range_pair(tok: str) -> (u64, u64) {
+    let clean = if tok.starts_with("-") || tok.starts_with("+") {
+        tok[1..tok.len()].clone()
+    } else {
+        tok.clone()
+    }
+    let parts = clean.split(",")
+    let start = if parts.get_view(0) is .Some(v) { parse_u64_prefix(v.to_owned()) } else { 0 }
+    let count = if parts.get_view(1) is .Some(v) { parse_u64_prefix(v.to_owned()) } else { 1 }
+    (start, count)
+}
+
+/// Parses `git status --porcelain=v1 -b` output into ahead/behind counts and changed files.
+pub fn parse_porcelain_status_blood(raw: str) -> ParsedGitStatus {
+    let ahead: u64 = 0
+    let behind: u64 = 0
+    let files: Vec<ParsedFileChange> = []
+    let idx: u64 = 0
+
+    for line in raw.lines() {
+        if idx == 0 && line.starts_with("## ") {
+            if (try line.find("[")).ok() is .Some(br_start) {
+                let tail = line[(br_start + 1)..line.len()].clone()
+                if (try tail.find("]")).ok() is .Some(br_end) {
+                    let meta = tail[0..br_end].clone()
+                    for part in meta.split(",") {
+                        let p = part.trim()
+                        if p.starts_with("ahead ") {
+                            ahead = parse_u64_prefix(p[6..p.len()].clone())
+                        } else if p.starts_with("behind ") {
+                            behind = parse_u64_prefix(p[7..p.len()].clone())
+                        }
+                    }
+                }
+            }
+            idx += 1
+            continue
+        }
+        idx += 1
+        if line.len() < 4 {
+            continue
+        }
+        let code = line[0..2].clone()
+        let path = line[3..line.len()].trim()
+        let status = match code {
+            "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => "Conflicted"
+            "??" => "Untracked"
+            "A " | "AM" => "Added"
+            "M " | "MM" | " M" => "Modified"
+            "D " | " D" => "Deleted"
+            "R " => "Renamed"
+            _ => "Modified"
+        }
+        let staged = match code {
+            "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" | "??" | " M" | " D" => false
+            "A " | "AM" | "M " | "MM" | "D " | "R " => true
+            _ => code.byte(0) != ' '
+        }
+        files.push(ParsedFileChange {
+            path,
+            status,
+            staged,
+        })
+    }
+
+    ParsedGitStatus {
+        ok: true,
+        engine: "blood-0.0.29",
+        ahead,
+        behind,
+        files,
+    }
+}
+
+priv fn build_hunk_entry(
+    index: u64,
+    file_header: Vec<str>,
+    header: str,
+    lines: Vec<str>,
+) -> ParsedDiffHunk {
+    let parts = header.split(" ")
+    let old_tok = if parts.get_view(1) is .Some(v) { v.to_owned() } else { "-0,0" }
+    let new_tok = if parts.get_view(2) is .Some(v) { v.to_owned() } else { "+0,0" }
+    let (old_start, old_lines) = parse_hunk_range_pair(old_tok)
+    let (new_start, new_lines) = parse_hunk_range_pair(new_tok)
+
+    let additions: u64 = 0
+    let deletions: u64 = 0
+    for i in 1..lines.len() {
+        let l = lines[i].clone()
+        if l.starts_with("+") && !l.starts_with("+++") {
+            additions += 1
+        } else if l.starts_with("-") && !l.starts_with("---") {
+            deletions += 1
+        }
+    }
+
+    let patch_lines: Vec<str> = []
+    for fh in file_header {
+        patch_lines.push(fh.clone())
+    }
+    for hl in lines.clone() {
+        patch_lines.push(hl.clone())
+    }
+    let patch_body = std.text.join(patch_lines, "\n")
+    let patch = "$patch_body\n"
+
+    ParsedDiffHunk {
+        index,
+        header: header.clone(),
+        old_start,
+        old_lines,
+        new_start,
+        new_lines,
+        additions,
+        deletions,
+        lines: lines.clone(),
+        patch,
+    }
+}
+
+/// Splits a single-file unified diff into self-contained hunk patches.
+pub fn parse_diff_hunks_blood(raw_diff: str) -> ParsedHunksResponse {
+    let hunks: Vec<ParsedDiffHunk> = []
+    if raw_diff.trim().is_empty() {
+        return ParsedHunksResponse {
+            ok: true,
+            engine: "blood-0.0.29",
+            hunks,
+        }
+    }
+
+    let file_header: Vec<str> = []
+    let current_header: Option<str> = .None
+    let current_lines: Vec<str> = []
+    let in_hunks = false
+
+    for line in raw_diff.lines() {
+        if line.starts_with("@@ ") {
+            if in_hunks {
+                if current_header is .Some(hdr) {
+                    let next_idx = hunks.len()
+                    hunks.push(build_hunk_entry(next_idx, file_header, hdr, current_lines))
+                }
+                current_lines = []
+            }
+            in_hunks = true
+            current_header = .Some(line.clone())
+            current_lines.push(line.clone())
+        } else if !in_hunks {
+            file_header.push(line.clone())
+        } else {
+            current_lines.push(line.clone())
+        }
+    }
+
+    if in_hunks {
+        if current_header is .Some(hdr) {
+            let next_idx = hunks.len()
+            hunks.push(build_hunk_entry(next_idx, file_header, hdr, current_lines))
+        }
+    }
+
+    ParsedHunksResponse {
+        ok: true,
+        engine: "blood-0.0.29",
+        hunks,
+    }
+}

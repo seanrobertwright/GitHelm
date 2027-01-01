@@ -797,3 +797,24 @@ pub struct BatchRepoOpResult {
     pub message: String,
     pub elapsed_ms: f64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSymbolHit {
+    pub repo_name: String,
+    pub repo_path: String,
+    pub rel_path: String,
+    pub line_number: u64,
+    pub kind: String,
+    pub name: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSymbolSearchResponse {
+    pub ok: bool,
+    pub engine: String,
+    pub files_scanned: u64,
+    pub symbols: Vec<LocalSymbolHit>,
+    #[serde(default)]
+    pub elapsed_ms: f64,
+}

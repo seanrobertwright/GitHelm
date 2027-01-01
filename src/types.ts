@@ -596,6 +596,24 @@ export interface LocalCodeSearchResponse {
   elapsed_ms: number;
 }
 
+export interface LocalSymbolHit {
+  repo_name: string;
+  repo_path: string;
+  rel_path: string;
+  line_number: number;
+  kind: string;
+  name: string;
+  signature: string;
+}
+
+export interface LocalSymbolSearchResponse {
+  ok: boolean;
+  engine: string;
+  files_scanned: number;
+  symbols: LocalSymbolHit[];
+  elapsed_ms: number;
+}
+
 export interface LocalDiffHunk {
   index: number;
   header: string;
