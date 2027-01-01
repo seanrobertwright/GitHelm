@@ -694,6 +694,7 @@ export default function App() {
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <HeaderBar
+            appVersion={updateInfo?.current_version}
             breadcrumbs={breadcrumbs}
             activeRepoFullName={activeRepoFullName}
             isActiveRepoBookmarked={isActiveRepoBookmarked}
@@ -704,6 +705,7 @@ export default function App() {
             theme={settings.theme}
             refreshing={refreshing}
             bloodMs={telemetry.last_search_ms}
+            onOpenSettings={() => openRoomTab('settings')}
             onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenNewModal={() => setNewModalOpen(true)}
             onToggleGitItBookmark={() => {
