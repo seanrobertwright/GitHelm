@@ -129,6 +129,9 @@ impl AppState {
 }
 
 pub fn parse_githelm_deep_link(raw_url: &str) -> Option<(String, String)> {
+    if let Some(parsed) = blood_engine::parse_githelm_deep_link_with_blood(raw_url) {
+        return parsed;
+    }
     let trimmed = raw_url.trim();
     let rest = trimmed
         .strip_prefix("githelm://")
@@ -315,6 +318,8 @@ pub fn run() {
             commands::auth::switch_active_account,
             commands::auth::logout_account,
             commands::auth::update_settings,
+            commands::auth::get_widget_layout,
+            commands::auth::save_widget_layout,
             commands::repos::get_my_repos,
             commands::repos::search_github_repos,
             commands::repos::get_trending_repos,
@@ -446,6 +451,8 @@ pub fn run() {
             commands::local_git::local_skip_rebase,
             commands::local_git::local_batch_fetch,
             commands::engine_ai::blood_fuzzy_search,
+            commands::engine_ai::blood_palette_sync,
+            commands::engine_ai::blood_palette_query,
             commands::engine_ai::blood_local_code_search,
             commands::engine_ai::blood_symbol_search,
             commands::engine_ai::blood_highlight_code,
@@ -1219,6 +1226,69 @@ index 1111111..2222222 100644
             .await
             .expect("blood tokenize-ansi-log");
             assert_eq!(ansi["first_error_index"], 0);
+
+            // Phase 4 in-process C-ABI verification: SQLite store, resident palette, DPAPI vault & sealed box
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "githelm_p4_rust_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let db_path = tmp_dir.join("githelm.db").to_string_lossy().to_string();
+            let sid = blood_engine::store_open_with_blood(&db_path, 64).expect("store-open");
+            assert!(blood_engine::store_put_with_blood(
+                &db_path,
+                sid,
+                "k1",
+                "{\"ok\":true}",
+                "etag1",
+                "2027-01-01T15:00:00Z"
+            ));
+            assert_eq!(
+                blood_engine::store_get_with_blood(&db_path, sid, "k1").as_deref(),
+                Some("{\"ok\":true}")
+            );
+            let indexed = blood_engine::palette_sync_with_blood(
+                &db_path,
+                sid,
+                &[crate::models::SearchCandidate {
+                    id: "repo:sean/GitHelm".to_string(),
+                    kind: "repo".to_string(),
+                    title: "sean/GitHelm".to_string(),
+                    subtitle: "Blood cockpit".to_string(),
+                    tags: vec!["blood".to_string()],
+                }],
+            )
+            .await
+            .expect("palette-sync");
+            assert_eq!(indexed, 1);
+            let (pal, _) = blood_engine::palette_query_with_blood(&db_path, sid, "gh", 10)
+                .await
+                .expect("palette-query");
+            assert_eq!(pal.matches[0].id, "repo:sean/GitHelm");
+
+            let acc_path = tmp_dir.join("accounts.json").to_string_lossy().to_string();
+            let accs = vec![crate::models::Account {
+                login: "sean".to_string(),
+                name: "Sean".to_string(),
+                avatar_url: String::new(),
+                html_url: "https://github.com/sean".to_string(),
+                auth_source: "pat".to_string(),
+                token: "ghp_dpapi_roundtrip_test".to_string(),
+            }];
+            blood_engine::vault_save_accounts_with_blood(
+                &acc_path,
+                &Some("sean".to_string()),
+                &accs,
+            )
+            .expect("vault-save-opt")
+            .expect("vault-save-ok");
+            let (active, loaded) =
+                blood_engine::vault_load_accounts_with_blood(&acc_path).expect("vault-load");
+            assert_eq!(active.as_deref(), Some("sean"));
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded[0].token, "ghp_dpapi_roundtrip_test");
+
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

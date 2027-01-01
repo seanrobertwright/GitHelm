@@ -1,0 +1,490 @@
+namespace githelm_engine
+
+@derive(std.Json, Eq, Show)
+pub struct DeepLinkResult {
+    pub ok: bool
+    pub engine: str
+    pub matched: bool
+    pub kind: str = ""
+    pub payload: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DismissReasonItem {
+    pub value: str
+    pub label: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DismissReasonsResponse {
+    pub ok: bool
+    pub engine: str
+    pub reasons: Vec<DismissReasonItem>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TopicListResponse {
+    pub ok: bool
+    pub engine: str
+    pub topics: Vec<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkspaceAuditRequest {
+    pub repos: Vec<HydratedRepoStatus>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkspaceAuditResponse {
+    pub ok: bool
+    pub engine: str
+    pub total: u64
+    pub dirty: u64
+    pub ahead: u64
+    pub behind: u64
+    pub conflicted: u64
+    pub clean: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ValidationResult {
+    pub ok: bool
+    pub engine: str
+    pub valid: bool
+}
+
+/// Backward-compatible Git-It bookmark item (`hits.json` schema).
+@derive(std.Json, Eq, Show)
+pub struct GitItHitModel {
+    pub fullName: str
+    pub url: str = ""
+    pub description: str = ""
+    pub addedAt: str = ""
+    pub tags: Vec<str> = []
+    pub collection: str = ""
+    pub note: str = ""
+    pub unread: bool = false
+    pub pinned: bool = false
+}
+
+/// Root `hits.json` document shared across GitHelm desktop and Chrome Clipper.
+@derive(std.Json, Eq, Show)
+pub struct GitItDocumentModel {
+    pub version: u64 = 1
+    pub hits: Vec<GitItHitModel> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItUpsertRequest {
+    pub doc: GitItDocumentModel
+    pub incoming: GitItHitModel
+    pub now_iso: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItRemoveRequest {
+    pub doc: GitItDocumentModel
+    pub full_name: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItFilterRequest {
+    pub hits: Vec<GitItHitModel>
+    pub search: str = ""
+    pub selected_tag: str = "all"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitItFilterResponse {
+    pub ok: bool
+    pub engine: str
+    pub all_tags: Vec<str>
+    pub hits: Vec<GitItHitModel>
+}
+
+/// Parses `githelm://...` OS deep links into `(kind, payload)`.
+pub fn parse_githelm_deep_link_blood(raw_url: str) -> DeepLinkResult {
+    let trimmed = raw_url.trim()
+    let rest = if trimmed.starts_with("githelm://") {
+        trimmed[10..trimmed.len()].clone()
+    } else if trimmed.starts_with("GITHELM://") {
+        trimmed[10..trimmed.len()].clone()
+    } else {
+        return DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: false,
+        }
+    }
+
+    let start: u64 = 0
+    let end = rest.len()
+    while start < end && rest.byte(start) == '/' {
+        start += 1
+    }
+    while end > start && rest.byte(end - 1) == '/' {
+        end -= 1
+    }
+    let clean = rest[start..end].clone()
+
+    if clean.starts_with("repo/") {
+        let slug = clean[5..clean.len()].clone()
+        let raw_parts = slug.split("/")
+        let parts: Vec<str> = []
+        for p in raw_parts {
+            if !p.is_empty() {
+                parts.push(p.clone())
+            }
+        }
+        if parts.len() >= 2 {
+            let p0 = parts[0].clone()
+            let p1 = parts[1].clone()
+            return DeepLinkResult {
+                ok: true,
+                engine: ENGINE_VERSION,
+                matched: true,
+                kind: "repo",
+                payload: "$p0/$p1",
+            }
+        }
+    }
+
+    match std.text.ascii_lower_str(clean) {
+        "hits" | "git-it" => DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: true,
+            kind: "room",
+            payload: "git-it",
+        }
+        "inbox" => DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: true,
+            kind: "room",
+            payload: "inbox",
+        }
+        "local" => DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: true,
+            kind: "room",
+            payload: "local",
+        }
+        "search" | "palette" => DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: true,
+            kind: "palette",
+            payload: "",
+        }
+        _ => DeepLinkResult {
+            ok: true,
+            engine: ENGINE_VERSION,
+            matched: false,
+        }
+    }
+}
+
+/// Returns allowed dismiss reasons for Dependabot, Secret Scanning, and Code Scanning alerts.
+pub fn get_dismiss_reasons_blood(source: str) -> DismissReasonsResponse {
+    let reasons: Vec<DismissReasonItem> = match source {
+        "secret_scanning" => [
+            DismissReasonItem { value: "revoked", label: "Revoked" },
+            DismissReasonItem { value: "false_positive", label: "False positive" },
+            DismissReasonItem { value: "wont_fix", label: "Won't fix" },
+            DismissReasonItem { value: "used_in_tests", label: "Used in tests" },
+        ]
+        "code_scanning" => [
+            DismissReasonItem { value: "false positive", label: "False positive" },
+            DismissReasonItem { value: "won't fix", label: "Won't fix" },
+            DismissReasonItem { value: "used in tests", label: "Used in tests" },
+        ]
+        _ => [
+            DismissReasonItem { value: "fix_started", label: "Fix started" },
+            DismissReasonItem { value: "inaccurate", label: "Inaccurate" },
+            DismissReasonItem { value: "no_bandwidth", label: "No bandwidth" },
+            DismissReasonItem { value: "not_used", label: "Vulnerable code not used" },
+            DismissReasonItem { value: "tolerable_risk", label: "Tolerable risk" },
+        ]
+    }
+    DismissReasonsResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        reasons: reasons,
+    }
+}
+
+/// Parses comma/whitespace-separated GitHub repository topic slugs with deduplication.
+pub fn parse_topic_list_blood(raw: str) -> TopicListResponse {
+    let out: Vec<str> = []
+    let seen = Set.new<str>()
+    let buf = std.bytes.Bytes.new()
+
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == ',' || b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            if !buf.is_empty() {
+                let tok = std.text.ascii_lower_str(((try buf.to_str()).ok() ?? "").trim())
+                if is_valid_topic_slug(tok) && seen.insert(tok.clone()) {
+                    out.push(tok)
+                }
+                buf.clear()
+            }
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    if !buf.is_empty() {
+        let tok = std.text.ascii_lower_str(((try buf.to_str()).ok() ?? "").trim())
+        if is_valid_topic_slug(tok) && seen.insert(tok.clone()) {
+            out.push(tok)
+        }
+    }
+
+    TopicListResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        topics: out,
+    }
+}
+
+/// Aggregates local workspace health counts across all discovered repositories.
+pub fn summarize_workspace_audit_blood(repos: Vec<HydratedRepoStatus>) -> WorkspaceAuditResponse {
+    let dirty: u64 = 0
+    let ahead: u64 = 0
+    let behind: u64 = 0
+    let conflicted: u64 = 0
+    let clean: u64 = 0
+
+    for r in repos {
+        let has_conflict = for f in r.changed_files {
+            if f.status == "Conflicted" {
+                break true
+            }
+        } else {
+            false
+        }
+        let is_dirty = !r.changed_files.is_empty()
+        if has_conflict { conflicted += 1 }
+        if is_dirty { dirty += 1 }
+        if r.ahead > 0 { ahead += 1 }
+        if r.behind > 0 { behind += 1 }
+        if !is_dirty && r.ahead == 0 && r.behind == 0 { clean += 1 }
+    }
+
+    WorkspaceAuditResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        total: repos.len(),
+        dirty: dirty,
+        ahead: ahead,
+        behind: behind,
+        conflicted: conflicted,
+        clean: clean,
+    }
+}
+
+/// Validates a Git release tag name (non-empty and contains no whitespace).
+pub fn is_valid_release_tag_blood(tag: str) -> bool {
+    let trimmed = tag.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates a GitHub Actions secret or variable name (`^[A-Za-z_][A-Za-z0-9_]*$`).
+pub fn is_valid_actions_key_name_blood(name: str) -> bool {
+    let trimmed = name.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let first = trimmed.byte(0)
+    let first_ok = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'
+    if !first_ok {
+        return false
+    }
+    for i in 1..trimmed.len() {
+        let b = trimmed.byte(i)
+        let ok = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '_'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Upserts a bookmark into a `GitItDocumentModel` preserving `hits.json` schema compatibility.
+pub fn gitit_upsert_hit_blood(
+    doc: GitItDocumentModel,
+    incoming: GitItHitModel,
+    now_iso: str,
+) -> GitItDocumentModel {
+    let target_lo = std.text.ascii_lower_str(incoming.fullName)
+    let next_hits: Vec<GitItHitModel> = []
+    let found = false
+
+    for h in doc.hits {
+        if std.text.ascii_lower_str(h.fullName) == target_lo {
+            found = true
+            let desc = if !incoming.description.is_empty() {
+                incoming.description.clone()
+            } else {
+                h.description.clone()
+            }
+            next_hits.push(GitItHitModel {
+                fullName: h.fullName.clone(),
+                url: h.url.clone(),
+                description: desc,
+                addedAt: h.addedAt.clone(),
+                tags: incoming.tags.clone(),
+                collection: incoming.collection.clone(),
+                note: incoming.note.clone(),
+                unread: incoming.unread,
+                pinned: incoming.pinned,
+            })
+        } else {
+            next_hits.push(h.clone())
+        }
+    }
+
+    if !found {
+        let fresh_url = if incoming.url.is_empty() {
+            "https://github.com/${incoming.fullName}"
+        } else {
+            incoming.url.clone()
+        }
+        let fresh_added = if incoming.addedAt.is_empty() {
+            now_iso
+        } else {
+            incoming.addedAt.clone()
+        }
+        let fresh = GitItHitModel {
+            fullName: incoming.fullName.clone(),
+            url: fresh_url,
+            description: incoming.description.clone(),
+            addedAt: fresh_added,
+            tags: incoming.tags.clone(),
+            collection: incoming.collection.clone(),
+            note: incoming.note.clone(),
+            unread: incoming.unread,
+            pinned: incoming.pinned,
+        }
+        let prepended: Vec<GitItHitModel> = [fresh]
+        for item in next_hits {
+            prepended.push(item.clone())
+        }
+        return GitItDocumentModel {
+            version: if doc.version == 0 { 1 } else { doc.version },
+            hits: prepended,
+        }
+    }
+
+    GitItDocumentModel {
+        version: if doc.version == 0 { 1 } else { doc.version },
+        hits: next_hits,
+    }
+}
+
+/// Removes a bookmark by case-insensitive `owner/repo` slug from `GitItDocumentModel`.
+pub fn gitit_remove_hit_blood(doc: GitItDocumentModel, full_name: str) -> GitItDocumentModel {
+    let target_lo = std.text.ascii_lower_str(full_name)
+    let next_hits: Vec<GitItHitModel> = []
+    for h in doc.hits {
+        if std.text.ascii_lower_str(h.fullName) != target_lo {
+            next_hits.push(h.clone())
+        }
+    }
+    GitItDocumentModel {
+        version: if doc.version == 0 { 1 } else { doc.version },
+        hits: next_hits,
+    }
+}
+
+/// Collects sorted unique tags and filters/sorts `GitItHitModel` entries (pinned first).
+pub fn gitit_filter_hits_blood(req: GitItFilterRequest) -> GitItFilterResponse {
+    let tag_set = Set.new<str>()
+    let all_tags: Vec<str> = []
+    for h in req.hits {
+        for t in h.tags {
+            let trimmed = t.trim()
+            if !trimmed.is_empty() && tag_set.insert(trimmed.clone()) {
+                all_tags.push(trimmed)
+            }
+        }
+    }
+    all_tags.sort()
+
+    let q_lo = std.text.ascii_lower_str(req.search.trim())
+    let pinned_hits: Vec<GitItHitModel> = []
+    let regular_hits: Vec<GitItHitModel> = []
+
+    for h in req.hits {
+        let tag_ok = if req.selected_tag == "__pinned__" {
+            h.pinned
+        } else if req.selected_tag != "all" && !req.selected_tag.is_empty() {
+            for t in h.tags {
+                if t == req.selected_tag {
+                    break true
+                }
+            } else {
+                false
+            }
+        } else {
+            true
+        }
+
+        if !tag_ok {
+            continue
+        }
+
+        let search_ok = if q_lo.is_empty() {
+            true
+        } else {
+            let in_name = std.text.ascii_lower_str(h.fullName).contains(q_lo)
+            let in_desc = std.text.ascii_lower_str(h.description).contains(q_lo)
+            let in_note = std.text.ascii_lower_str(h.note).contains(q_lo)
+            let in_tag = for t in h.tags {
+                if std.text.ascii_lower_str(t).contains(q_lo) {
+                    break true
+                }
+            } else {
+                false
+            }
+            in_name || in_desc || in_note || in_tag
+        }
+
+        if search_ok {
+            if h.pinned {
+                pinned_hits.push(h.clone())
+            } else {
+                regular_hits.push(h.clone())
+            }
+        }
+    }
+
+    let out: Vec<GitItHitModel> = []
+    for h in pinned_hits {
+        out.push(h.clone())
+    }
+    for h in regular_hits {
+        out.push(h.clone())
+    }
+
+    GitItFilterResponse {
+        ok: true,
+        engine: ENGINE_VERSION,
+        all_tags: all_tags,
+        hits: out,
+    }
+}

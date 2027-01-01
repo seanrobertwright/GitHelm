@@ -131,6 +131,8 @@ export const api = {
   switchAccount: (login: string) => call<AccountPublic[]>('switch_active_account', { login }),
   logoutAccount: (login: string) => call<AccountPublic[]>('logout_account', { login }),
   updateSettings: (settings: AppSettings) => call<AppSettings>('update_settings', { settings }),
+  getWidgetLayout: () => call<string | null>('get_widget_layout'),
+  saveWidgetLayout: (layoutJson: string) => call<void>('save_widget_layout', { layoutJson }),
 
   getMyRepos: () => call<RepoSummary[]>('get_my_repos'),
   searchRepos: async (query: string): Promise<RepoSummary[]> => {
@@ -763,4 +765,8 @@ export const api = {
         segments: Array<{ text: string; class_name: string }>;
       }>;
     }>('blood_tokenize_ansi_log', { rawLog }),
+  bloodPaletteSync: (items: SearchCandidate[]) =>
+    call<number>('blood_palette_sync', { items }),
+  bloodPaletteQuery: (query: string, limit = 20) =>
+    call<SearchResponse>('blood_palette_query', { query, limit }),
 };

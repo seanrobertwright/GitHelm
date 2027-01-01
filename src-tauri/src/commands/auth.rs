@@ -185,3 +185,17 @@ pub async fn update_settings(
     }
     Ok(settings)
 }
+
+#[tauri::command]
+pub async fn get_widget_layout(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.cache.get_meta("widgets"))
+}
+
+#[tauri::command]
+pub async fn save_widget_layout(
+    layout_json: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let _ = state.cache.put_meta("widgets", &layout_json);
+    Ok(())
+}

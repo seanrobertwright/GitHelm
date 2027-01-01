@@ -454,8 +454,32 @@ export default function App() {
 
   const persistWidgets = (next: BriefingWidgetConfig[]) => {
     setWidgets(next);
-    localStorage.setItem('githelm.widgets.v1', JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    localStorage.setItem('githelm.widgets.v1', serialized);
+    if (isTauriRuntime()) {
+      void api.saveWidgetLayout(serialized).catch(() => {});
+    }
   };
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    api
+      .getWidgetLayout()
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw) as BriefingWidgetConfig[];
+          if (Array.isArray(parsed) && parsed.length === DEFAULT_WIDGETS.length) {
+            setWidgets(parsed);
+            return;
+          }
+        }
+        const legacy = localStorage.getItem('githelm.widgets.v1');
+        if (legacy) {
+          void api.saveWidgetLayout(legacy).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSaveHit = async (hit: GitItHit) => {
     if (!activeAccount) {

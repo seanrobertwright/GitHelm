@@ -360,3 +360,168 @@ test "blood phase 3 highlights blood natively, pairs side-by-side diffs, renders
     assert ansi.lines[1].segments[0].text == "ERROR:"
     assert ansi.lines[1].segments[0].class_name == "text-red-400 font-semibold"
 }
+
+test "phase 4 sqlite store, resident palette, yaml workflow, models, domain rules, vault and sealed box" {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox } {
+        // 1. SQLite store + bounded memory cache + resident palette
+        let tmp = std.r#test.TempDir.with_prefix("githelm_p4_") catch { std.sys.IoError { .. } => { assert false; return } }
+        let tmp_dir = tmp.path()
+        let db_path = std.path.join(tmp_dir, "githelm.db")
+
+        let opened = store_open_blood(StoreOpenRequest { db_path: db_path.clone(), max_entries: 64 })
+        assert opened.ok
+        assert opened.session_id > 0
+
+        let put_res = store_put_blood(StorePutRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            key: "my_repos:sean",
+            value_json: "[{\"full_name\":\"sean/GitHelm\"}]",
+            etag: "W/\"abc\"",
+            updated_at: "2027-01-01T15:00:00Z",
+        })
+        assert put_res.ok
+
+        let get_hit = store_get_blood(StoreGetRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            key: "my_repos:sean",
+        })
+        assert get_hit.ok
+        assert get_hit.found
+        assert get_hit.cache_hit
+        assert get_hit.etag == "W/\"abc\""
+
+        // Cold read directly from SQLite (session_id = 0)
+        let get_cold = store_get_blood(StoreGetRequest {
+            db_path: db_path.clone(),
+            session_id: 0,
+            key: "my_repos:sean",
+        })
+        assert get_cold.ok
+        assert get_cold.found
+        assert !get_cold.cache_hit
+
+        let meta_put = store_meta_put_blood(StoreMetaPutRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            key: "widgets",
+            value_json: "[{\"id\":\"local\",\"visible\":true}]",
+            updated_at: "2027-01-01T15:00:00Z",
+        })
+        assert meta_put.ok
+        let meta_get = store_meta_get_blood(StoreMetaGetRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            key: "widgets",
+        })
+        assert meta_get.found
+        assert meta_get.value_json.contains("\"local\"")
+
+        let sync_res = palette_sync_blood(PaletteSyncRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            items: [
+                SearchCandidate { id: "repo:sean/GitHelm", kind: "repo", title: "sean/GitHelm", subtitle: "Blood cockpit", tags: ["blood", "tauri"] },
+                SearchCandidate { id: "room:local", kind: "command", title: "Local Git Workshop", subtitle: "Workspaces", tags: ["git"] },
+            ],
+        })
+        assert sync_res.ok
+        assert sync_res.indexed == 2
+
+        let pal = palette_query_blood(PaletteQueryRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+            query: "gh",
+            limit: 10,
+        })
+        assert pal.ok
+        assert pal.matches.len() >= 1
+        assert pal.matches[0].id == "repo:sean/GitHelm"
+
+        let stats = store_stats_blood(StoreStatsRequest {
+            db_path: db_path.clone(),
+            session_id: opened.session_id,
+        })
+        assert stats.entries == 1
+        assert stats.palette_entries == 2
+        assert stats.last_synced is .Some(_)
+
+        // 2. Workflow YAML dispatch inputs via pkg/yaml
+        let wf_yaml = "name: Release\non:\n  workflow_dispatch:\n    inputs:\n      env:\n        description: Target env\n        required: true\n        type: choice\n        default: staging\n        options:\n          - staging\n          - prod\n"
+        let wf = parse_workflow_dispatch_inputs_blood(wf_yaml)
+        assert wf.supports_dispatch
+        assert wf.inputs.len() == 1
+        assert wf.inputs[0].name == "env"
+        assert wf.inputs[0].required
+        assert wf.inputs[0].input_type == "choice"
+        assert wf.inputs[0].options.len() == 2
+
+        // 3. GitHub normalizers & domain rules
+        let dep_json = "[{\"number\":7,\"state\":\"open\",\"html_url\":\"https://github.com/o/r/security/dependabot/7\",\"created_at\":\"2026-12-30T00:00:00Z\",\"dependency\":{\"manifest_path\":\"package.json\",\"package\":{\"name\":\"lodash\",\"ecosystem\":\"npm\"}},\"security_advisory\":{\"summary\":\"Prototype pollution\",\"severity\":\"high\"}}]"
+        let dep_alerts = parse_dependabot_alerts_blood(dep_json)
+        assert dep_alerts.len() == 1
+        assert dep_alerts[0].source == "dependabot"
+        assert dep_alerts[0].severity == "high"
+        assert dep_alerts[0].detail.contains("lodash (npm)")
+
+        let merged_topics = merge_repo_topics_blood(["rust", "tauri"], ["Blood", "rust"], ["tauri"])
+        assert merged_topics.len() == 2
+        assert merged_topics[0] == "rust"
+        assert merged_topics[1] == "blood"
+
+        let dl = parse_githelm_deep_link_blood("githelm://repo/seanrobertwright/GitHelm")
+        assert dl.matched
+        assert dl.kind == "repo"
+        assert dl.payload == "seanrobertwright/GitHelm"
+
+        assert is_valid_release_tag_blood("v0.4.0-rc.1")
+        assert !is_valid_release_tag_blood("v0.4.0 beta")
+        assert is_valid_actions_key_name_blood("TAURI_SIGNING_KEY")
+        assert !is_valid_actions_key_name_blood("123_BAD")
+
+        let topic_res = parse_topic_list_blood("Rust, tauri, rust, bad_topic!, git-client")
+        assert topic_res.topics.len() == 3
+
+        let doc0 = GitItDocumentModel { version: 1, hits: [] }
+        let doc1 = gitit_upsert_hit_blood(
+            doc0,
+            GitItHitModel { fullName: "sean/GitHelm", tags: ["blood", "git"], pinned: true },
+            "2027-01-01T15:00:00Z",
+        )
+        assert doc1.hits.len() == 1
+        assert doc1.hits[0].url == "https://github.com/sean/GitHelm"
+        let doc2 = gitit_remove_hit_blood(doc1, "SEAN/githelm")
+        assert doc2.hits.is_empty()
+
+        // 4. Credential vault DPAPI roundtrip
+        let accounts_path = std.path.join(tmp_dir, "accounts.json")
+        let save_v = save_accounts_blood(VaultSaveRequest {
+            accounts_path: accounts_path.clone(),
+            active_login: .Some("sean"),
+            accounts: [VaultAccount {
+                login: "sean",
+                name: "Sean",
+                avatar_url: "",
+                html_url: "https://github.com/sean",
+                auth_source: "pat",
+                token: "ghp_phase4_secret_token",
+            }],
+        })
+        assert save_v.ok
+        let load_v = load_accounts_blood(VaultLoadRequest { accounts_path: accounts_path.clone() })
+        assert load_v.ok
+        assert load_v.accounts.len() == 1
+        assert load_v.accounts[0].token == "ghp_phase4_secret_token"
+
+        // 5. Sealed-box encryption (32-byte key produces 48 + len(msg) ciphertext)
+        let pk_bytes = Vec.filled<u8>(32, 7)
+        let pk_b64 = std.enc.base64_str(pk_bytes.view_of(), std.enc.Base64.Standard)
+        let sealed = seal_github_secret_blood(pk_b64, std.Redacted.new("ghp_super_secret"))
+        assert sealed.ok
+        assert !sealed.encrypted_value.is_empty()
+        let bad_sealed = seal_github_secret_blood("not-valid-base64!!!", std.Redacted.new("x"))
+        assert !bad_sealed.ok
+        tmp.close_quiet()
+    }
+}

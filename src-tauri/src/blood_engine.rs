@@ -1,8 +1,9 @@
 use crate::models::{
-    BatchRepoOpResult, DiffStatsReport, LocalCodeSearchHit, LocalCodeSearchResponse,
-    LocalCommitItem, LocalDiffHunk, LocalFileChange, LocalRebaseCommitItem, LocalRemoteItem,
-    LocalRepoStatus, LocalStashEntry, LocalSymbolHit, LocalSymbolSearchResponse, LocalTagItem,
-    LocalWorktreeItem, RebasePlanEntry, SearchCandidate, SearchHit, SearchResponse,
+    Account, BatchRepoOpResult, DiffStatsReport, GitItDocument, GitItHit, LocalCodeSearchHit,
+    LocalCodeSearchResponse, LocalCommitItem, LocalDiffHunk, LocalFileChange,
+    LocalRebaseCommitItem, LocalRemoteItem, LocalRepoStatus, LocalStashEntry, LocalSymbolHit,
+    LocalSymbolSearchResponse, LocalTagItem, LocalWorktreeItem, RebasePlanEntry, ReleaseItem,
+    SearchCandidate, SearchHit, SearchResponse, SecurityAlertItem, WorkflowDispatchSchema,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -1395,5 +1396,504 @@ pub fn fallback_symbol_search(
         files_scanned,
         symbols: hits,
         elapsed_ms: 0.0,
+    }
+}
+
+// ==================== Phase 4: Blood SQLite Store, Resident Palette, Models, Vault & Sealed Box ====================
+
+#[derive(Debug, Deserialize)]
+struct BloodStoreOpenResponse {
+    pub ok: bool,
+    pub session_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodStoreWriteResponse {
+    pub ok: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodStoreGetResponse {
+    pub ok: bool,
+    pub found: bool,
+    pub value_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodStoreStatsResponse {
+    pub ok: bool,
+    pub entries: u64,
+    pub last_synced: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodPaletteSyncResponse {
+    pub ok: bool,
+    pub indexed: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodDeepLinkResponse {
+    pub ok: bool,
+    pub matched: bool,
+    pub kind: String,
+    pub payload: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodSecurityAlertsResponse {
+    pub ok: bool,
+    pub alerts: Vec<SecurityAlertItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodMergeTopicsResponse {
+    pub ok: bool,
+    pub topics: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodUploadUrlResponse {
+    pub ok: bool,
+    pub url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodSanitizeFilenameResponse {
+    pub ok: bool,
+    pub filename: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodFormatUserEventResponse {
+    pub ok: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodSecurityStatusResponse {
+    pub ok: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodSealSecretResponse {
+    pub ok: bool,
+    pub encrypted_value: String,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BloodVaultAccount {
+    pub login: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub html_url: String,
+    pub auth_source: String,
+    pub token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodVaultLoadResponse {
+    pub ok: bool,
+    pub active_login: Option<String>,
+    pub accounts: Vec<BloodVaultAccount>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodVaultSaveResponse {
+    pub ok: bool,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodGhCliProbeResponse {
+    pub ok: bool,
+    pub available: bool,
+    pub token: Option<String>,
+    pub login: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BloodGitItLocalConfigResponse {
+    pub ok: bool,
+    pub found: bool,
+    pub owner: String,
+    pub repo: String,
+    pub token: Option<String>,
+}
+
+pub fn store_open_with_blood(db_path: &str, max_entries: u64) -> Option<u64> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "max_entries": max_entries,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("store-open", &payload, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodStoreOpenResponse>(&raw).ok()?;
+    if parsed.ok && parsed.session_id > 0 {
+        Some(parsed.session_id)
+    } else {
+        None
+    }
+}
+
+pub fn store_put_with_blood(
+    db_path: &str,
+    session_id: u64,
+    key: &str,
+    value_json: &str,
+    etag: &str,
+    updated_at: &str,
+) -> bool {
+    let Ok(payload) = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "key": key,
+        "value_json": value_json,
+        "etag": etag,
+        "updated_at": updated_at,
+    })) else {
+        return false;
+    };
+    invoke_blood_cdylib_sync("store-put", &payload, 4096)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BloodStoreWriteResponse>(&raw).ok())
+        .map(|r| r.ok)
+        .unwrap_or(false)
+}
+
+pub fn store_get_with_blood(db_path: &str, session_id: u64, key: &str) -> Option<String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "key": key,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("store-get", &payload, 65536).ok()?;
+    let parsed = serde_json::from_str::<BloodStoreGetResponse>(&raw).ok()?;
+    if parsed.ok && parsed.found {
+        Some(parsed.value_json)
+    } else {
+        None
+    }
+}
+
+pub fn store_stats_with_blood(db_path: &str, session_id: u64) -> Option<(u64, Option<String>)> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("store-stats", &payload, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodStoreStatsResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some((parsed.entries, parsed.last_synced))
+    } else {
+        None
+    }
+}
+
+pub fn store_meta_put_with_blood(
+    db_path: &str,
+    session_id: u64,
+    key: &str,
+    value_json: &str,
+    updated_at: &str,
+) -> bool {
+    let Ok(payload) = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "key": key,
+        "value_json": value_json,
+        "updated_at": updated_at,
+    })) else {
+        return false;
+    };
+    invoke_blood_cdylib_sync("store-meta-put", &payload, 4096)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BloodStoreWriteResponse>(&raw).ok())
+        .map(|r| r.ok)
+        .unwrap_or(false)
+}
+
+pub fn store_meta_get_with_blood(db_path: &str, session_id: u64, key: &str) -> Option<String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "key": key,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("store-meta-get", &payload, 16384).ok()?;
+    let parsed = serde_json::from_str::<BloodStoreGetResponse>(&raw).ok()?;
+    if parsed.ok && parsed.found {
+        Some(parsed.value_json)
+    } else {
+        None
+    }
+}
+
+pub async fn palette_sync_with_blood(
+    db_path: &str,
+    session_id: u64,
+    items: &[SearchCandidate],
+) -> Result<u64, String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "items": items,
+    }))
+    .map_err(|e| e.to_string())?;
+    let raw = invoke_blood_serve("palette-sync", &payload).await?;
+    let parsed = serde_json::from_str::<BloodPaletteSyncResponse>(&raw)
+        .map_err(|e| e.to_string())?;
+    if parsed.ok {
+        Ok(parsed.indexed)
+    } else {
+        Err("blood palette sync failed".to_string())
+    }
+}
+
+pub async fn palette_query_with_blood(
+    db_path: &str,
+    session_id: u64,
+    query: &str,
+    limit: u64,
+) -> Option<(SearchResponse, f64)> {
+    let started = Instant::now();
+    let payload = serde_json::to_string(&serde_json::json!({
+        "db_path": db_path,
+        "session_id": session_id,
+        "query": query,
+        "limit": limit,
+    }))
+    .ok()?;
+    let raw = invoke_blood_serve("palette-query", &payload).await.ok()?;
+    let mut res = serde_json::from_str::<SearchResponse>(&raw).ok()?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    res.elapsed_ms = ms;
+    Some((res, ms))
+}
+
+pub fn parse_workflow_dispatch_inputs_with_blood(yaml_content: &str) -> Option<WorkflowDispatchSchema> {
+    let raw = invoke_blood_cdylib_sync("parse-workflow-inputs", yaml_content, 16384).ok()?;
+    serde_json::from_str::<WorkflowDispatchSchema>(&raw).ok()
+}
+
+pub fn parse_dependabot_alerts_with_blood(raw_json: &str) -> Option<Vec<SecurityAlertItem>> {
+    let raw = invoke_blood_cdylib_sync("parse-dependabot-alerts", raw_json, 32768).ok()?;
+    let parsed = serde_json::from_str::<BloodSecurityAlertsResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.alerts) } else { None }
+}
+
+pub fn parse_secret_scanning_alerts_with_blood(raw_json: &str) -> Option<Vec<SecurityAlertItem>> {
+    let raw = invoke_blood_cdylib_sync("parse-secret-alerts", raw_json, 32768).ok()?;
+    let parsed = serde_json::from_str::<BloodSecurityAlertsResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.alerts) } else { None }
+}
+
+pub fn parse_code_scanning_alerts_with_blood(raw_json: &str) -> Option<Vec<SecurityAlertItem>> {
+    let raw = invoke_blood_cdylib_sync("parse-code-alerts", raw_json, 32768).ok()?;
+    let parsed = serde_json::from_str::<BloodSecurityAlertsResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.alerts) } else { None }
+}
+
+pub fn merge_repo_topics_with_blood(
+    existing: &[String],
+    add_topics: &[String],
+    remove_topics: &[String],
+) -> Option<Vec<String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "existing": existing,
+        "add_topics": add_topics,
+        "remove_topics": remove_topics,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("merge-repo-topics", &payload, 8192).ok()?;
+    let parsed = serde_json::from_str::<BloodMergeTopicsResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.topics) } else { None }
+}
+
+pub fn build_asset_upload_url_with_blood(template: &str, filename: &str) -> Option<String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "upload_url_template": template,
+        "filename": filename,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("build-asset-upload-url", &payload, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodUploadUrlResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.url) } else { None }
+}
+
+pub fn sanitize_artifact_filename_with_blood(name: &str) -> Option<String> {
+    let raw = invoke_blood_cdylib_sync("sanitize-artifact-filename", name, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodSanitizeFilenameResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.filename) } else { None }
+}
+
+pub fn format_user_event_summary_with_blood(kind: &str, payload_json: &str) -> Option<String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "kind": kind,
+        "payload_json": payload_json,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("format-user-event", &payload, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodFormatUserEventResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.summary) } else { None }
+}
+
+pub fn parse_release_item_with_blood(raw_json: &str) -> Option<ReleaseItem> {
+    let raw = invoke_blood_cdylib_sync("parse-release", raw_json, 32768).ok()?;
+    serde_json::from_str::<ReleaseItem>(&raw).ok()
+}
+
+pub fn summarize_security_status_with_blood(err: &str) -> Option<String> {
+    let raw = invoke_blood_cdylib_sync("summarize-security-status", err, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodSecurityStatusResponse>(&raw).ok()?;
+    if parsed.ok { Some(parsed.status) } else { None }
+}
+
+pub fn parse_githelm_deep_link_with_blood(raw_url: &str) -> Option<Option<(String, String)>> {
+    let raw = invoke_blood_cdylib_sync("parse-deep-link", raw_url, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodDeepLinkResponse>(&raw).ok()?;
+    if !parsed.ok {
+        return None;
+    }
+    if parsed.matched {
+        Some(Some((parsed.kind, parsed.payload)))
+    } else {
+        Some(None)
+    }
+}
+
+pub fn gitit_upsert_hit_with_blood(
+    doc: &GitItDocument,
+    incoming: &GitItHit,
+    now_iso: &str,
+) -> Option<GitItDocument> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "doc": doc,
+        "incoming": incoming,
+        "now_iso": now_iso,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("gitit-upsert", &payload, 65536).ok()?;
+    serde_json::from_str::<GitItDocument>(&raw).ok()
+}
+
+pub fn gitit_remove_hit_with_blood(doc: &GitItDocument, full_name: &str) -> Option<GitItDocument> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "doc": doc,
+        "full_name": full_name,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("gitit-remove", &payload, 65536).ok()?;
+    serde_json::from_str::<GitItDocument>(&raw).ok()
+}
+
+pub fn vault_load_accounts_with_blood(accounts_path: &str) -> Option<(Option<String>, Vec<Account>)> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "accounts_path": accounts_path,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("vault-load", &payload, 32768).ok()?;
+    let parsed = serde_json::from_str::<BloodVaultLoadResponse>(&raw).ok()?;
+    if !parsed.ok {
+        return None;
+    }
+    let accounts = parsed
+        .accounts
+        .into_iter()
+        .map(|a| Account {
+            login: a.login,
+            name: a.name,
+            avatar_url: a.avatar_url,
+            html_url: a.html_url,
+            auth_source: a.auth_source,
+            token: a.token,
+        })
+        .collect();
+    Some((parsed.active_login, accounts))
+}
+
+pub fn vault_save_accounts_with_blood(
+    accounts_path: &str,
+    active_login: &Option<String>,
+    accounts: &[Account],
+) -> Option<Result<(), String>> {
+    let items: Vec<BloodVaultAccount> = accounts
+        .iter()
+        .map(|a| BloodVaultAccount {
+            login: a.login.clone(),
+            name: a.name.clone(),
+            avatar_url: a.avatar_url.clone(),
+            html_url: a.html_url.clone(),
+            auth_source: a.auth_source.clone(),
+            token: a.token.clone(),
+        })
+        .collect();
+    let payload = serde_json::to_string(&serde_json::json!({
+        "accounts_path": accounts_path,
+        "active_login": active_login,
+        "accounts": items,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("vault-save", &payload, 4096).ok()?;
+    let parsed = serde_json::from_str::<BloodVaultSaveResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(()))
+    } else {
+        Some(Err(parsed.error))
+    }
+}
+
+pub async fn vault_probe_gh_cli_with_blood() -> Option<Option<(String, Option<String>)>> {
+    let raw = invoke_blood_serve("vault-probe-gh", "").await.ok()?;
+    let parsed = serde_json::from_str::<BloodGhCliProbeResponse>(&raw).ok()?;
+    if !parsed.ok {
+        return None;
+    }
+    if parsed.available {
+        let tok = parsed.token?;
+        Some(Some((tok, parsed.login)))
+    } else {
+        Some(None)
+    }
+}
+
+pub fn vault_read_git_it_local_with_blood(
+    appdata_dir: &str,
+) -> Option<Option<(String, String, Option<String>)>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "appdata_dir": appdata_dir,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("vault-read-gitit-local", &payload, 8192).ok()?;
+    let parsed = serde_json::from_str::<BloodGitItLocalConfigResponse>(&raw).ok()?;
+    if !parsed.ok {
+        return None;
+    }
+    if parsed.found {
+        Some(Some((parsed.owner, parsed.repo, parsed.token)))
+    } else {
+        Some(None)
+    }
+}
+
+pub fn seal_github_secret_with_blood(
+    public_key_b64: &str,
+    secret_value: &str,
+) -> Option<Result<String, String>> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "public_key_b64": public_key_b64,
+        "secret_value": secret_value,
+    }))
+    .ok()?;
+    let raw = invoke_blood_cdylib_sync("seal-github-secret", &payload, 8192).ok()?;
+    let parsed = serde_json::from_str::<BloodSealSecretResponse>(&raw).ok()?;
+    if parsed.ok {
+        Some(Ok(parsed.encrypted_value))
+    } else {
+        Some(Err(parsed.error))
     }
 }

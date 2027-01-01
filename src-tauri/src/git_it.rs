@@ -108,6 +108,13 @@ pub async fn upsert_hit(
         token,
         &format!("GitHelm / Git It: {}", incoming.full_name),
         move |doc| {
+            let now = chrono::Utc::now().to_rfc3339();
+            if let Some(updated) =
+                crate::blood_engine::gitit_upsert_hit_with_blood(doc, &incoming, &now)
+            {
+                *doc = updated;
+                return;
+            }
             let lower = incoming.full_name.to_ascii_lowercase();
             if let Some(existing) = doc
                 .hits
@@ -150,6 +157,10 @@ pub async fn remove_hit(
         token,
         &format!("GitHelm: remove {full_name}"),
         move |doc| {
+            if let Some(updated) = crate::blood_engine::gitit_remove_hit_with_blood(doc, &target) {
+                *doc = updated;
+                return;
+            }
             doc.hits
                 .retain(|h| h.full_name.to_ascii_lowercase() != target);
         },

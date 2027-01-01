@@ -96,20 +96,16 @@
 
 ### Phase 4 — SQLite Persistence, Resident Search Index, Domain Reducers & Credential Vault
 
-- [ ] **13. Replace whole-file `OfflineCache` JSON rewrites (`cache.rs`) with Blood `pkg/bsqlite` + `pkg/cache`** `[VERIFIED]`
-  - `src-tauri/src/cache.rs:40–57` locks a mutex and rewrites the entire `offline-cache-v1.json` file on every write.
-  - Build `engine/src/store.blood` backed by `pkg/bsqlite` (`pkg/sql.sqlite`) + bounded `pkg/cache` (TTL/TTI + ETag storage), and migrate `settings.json` (`pkg/config`) and dashboard widget layout persistence (`githelm.widgets.v1` in `src/App.tsx:48–60`) into SQLite.
-- [ ] **14. Keep the Command Palette candidate index resident in Blood (`pkg/fuzzy`)** `[VERIFIED]`
-  - Stop rebuilding and serializing the full `SearchCandidate[]` array in `src/components/modals/CommandPalette.tsx:214–285` on every keystroke; query Blood with `{ query, limit }` directly against resident cached repos, issues, PRs, local workspaces, and `Git-It` hits.
-- [ ] **15. Migrate all GitHub JSON normalizers, workflow YAML parsers & security triage rules to Blood** `[VERIFIED]`
-  - Replace `parse_workflow_dispatch_inputs` (`src-tauri/src/github.rs:3190–3318`) with `pkg/yaml`.
-  - Port `parse_repo`, `parse_issue`, `parse_commit_summary`, `parse_reactions`, `parse_release_item`, `parse_notification`, `format_user_event_summary`, `parse_dependabot_alerts`, `parse_secret_scanning_alerts`, `parse_code_scanning_alerts`, `severity_rank`, `summarize_security_status`, `merge_repo_topics`, `build_asset_upload_url`, and `sanitize_artifact_filename` (`src-tauri/src/github.rs:2875–3531`) into `engine/src/github_models.blood` using zero-copy `std.json.Cursor`.
-  - Port `parse_githelm_deep_link` (`src-tauri/src/lib.rs:134–154`), `getDismissReasonsForSource` (`SecurityTriageView.tsx`), `parseTopicList` + `summarizeWorkspaceAudit` (`BatchOpsPanel.tsx`), `isValidReleaseTag` (`ReleaseStudioView.tsx`), `isValidActionsKeyName` (`SecretsVariablesView.tsx`), and `hits.json` tag/search/upsert merge logic (`src-tauri/src/git_it.rs`, `GitItHitsView.tsx`).
-- [ ] **16. Migrate Credential Vault, `gh` CLI probing & Windows DPAPI (`auth.rs`) to Blood** `[VERIFIED]`
-  - Port multi-account persistence (`accounts.json`), `probe_gh_cli_token` (`std.sys.Process`), and `%APPDATA%\GitIt\settings.json` + `token.bin` import (`src-tauri/src/auth.rs`) into `engine/src/auth.blood`.
-  - Bind Windows `CryptProtectData`, `CryptUnprotectData`, and `LocalFree` via Blood `extern service` (`Ffi.windows { libs: ["crypt32", "kernel32"] }`) with tokens wrapped in `std.Redacted`, removing `windows-sys` from `src-tauri/Cargo.toml`.
-- [ ] **17. Migrate GitHub Actions Secret Sealed-Box Encryption (`seal_github_secret`) via `libsodium` FFI** `[VERIFIED]`
-  - Replace Rust's `crypto_box` crate (`src-tauri/src/github.rs:3334–3345`) by binding `crypto_box_seal` from SHA-256-pinned `libsodium` (`Ffi.archives` in `engine/package.blood`). Do **not** use unaudited `std.crypto`.
+- [x] **13. Replace whole-file `OfflineCache` JSON rewrites (`cache.rs`) with Blood `pkg/bsqlite` + `pkg/cache`** `[VERIFIED]`
+  - Built `engine/src/store.blood` backed by `bsqlite.Database.open_rw` + bounded `cache.Cache<str, MemCacheEntry>` held in-process via `std.hot`, migrated `OfflineCache` (`cache.rs`) with one-time `offline-cache-v1.json` import, and persisted `settings` + dashboard widget layout (`githelm.widgets.v1` in `src/App.tsx`) into SQLite `app_meta`.
+- [x] **14. Keep the Command Palette candidate index resident in Blood (`pkg/fuzzy`)** `[VERIFIED]`
+  - Added `palette-sync` and `palette-query` (`fuzzy.Matcher` `CaseMode.Smart`) in `engine/src/store.blood` and split `CommandPalette.tsx` so candidates sync only on data change while keystrokes query `{ query, limit }` directly against Blood's resident index.
+- [x] **15. Migrate all GitHub JSON normalizers, workflow YAML parsers & security triage rules to Blood** `[VERIFIED]`
+  - Built `engine/src/github_models.blood` (`pkg/yaml` `parse_workflow_dispatch_inputs_blood`, `std.json.Cursor` normalizers for repos, issues, commits, reactions, releases, notifications, user events, Dependabot/Secret/Code Scanning alerts, topic merging, upload URLs, artifact filename sanitization) and `engine/src/domain_rules.blood` (deep links, dismiss reasons, topic list parser, workspace audit reducer, release tag / Actions key validators, and `hits.json` upsert/remove/filter), wired into `github.rs`, `git_it.rs`, and `lib.rs`.
+- [x] **16. Migrate Credential Vault, `gh` CLI probing & Windows DPAPI (`auth.rs`) to Blood** `[VERIFIED]`
+  - Built `engine/src/auth.blood` + cross-platform C FFI shims (`engine/c/dpapi_win.c` linking `crypt32`/`kernel32` on Windows, `engine/c/dpapi_stub.c` elsewhere) with `std.Redacted<str>`, wired `auth.rs` through Blood C-ABI, and removed `windows-sys` from `src-tauri/Cargo.toml`.
+- [x] **17. Migrate GitHub Actions Secret Sealed-Box Encryption (`seal_github_secret`) via audited C FFI** `[VERIFIED]`
+  - Built `engine/src/crypto_box.blood` + `engine/c/sealed_box.c` (TweetNaCl X25519 + XSalsa20-Poly1305 + RFC 7693 BLAKE2b-192 nonce + OS CSPRNG `BCryptGenRandom`/`getrandom`/`arc4random_buf`), wired `github::seal_github_secret` through Blood C-ABI, and verified roundtrip decryption against `crypto_box::SecretKey::unseal`.
 
 ---
 

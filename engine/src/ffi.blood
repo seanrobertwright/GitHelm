@@ -13,7 +13,7 @@ pub fn githelm_engine_call(
     mut out_buf: [u8],
     mut out_len: u64,
 ) -> i32 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox } {
         let cmd_str = match (try std.text.from_utf8_slice(cmd)).ok() {
             .Some(s) => s
             .None => {

@@ -21,6 +21,41 @@ pub async fn blood_fuzzy_search(
 }
 
 #[tauri::command]
+pub async fn blood_palette_sync(
+    items: Vec<SearchCandidate>,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    let db_path = state.cache.db_path_str();
+    let session_id = state.cache.session_id();
+    blood_engine::palette_sync_with_blood(&db_path, session_id, &items).await
+}
+
+#[tauri::command]
+pub async fn blood_palette_query(
+    query: String,
+    limit: u64,
+    state: State<'_, AppState>,
+) -> Result<SearchResponse, String> {
+    let db_path = state.cache.db_path_str();
+    let session_id = state.cache.session_id();
+    if let Some((res, ms)) =
+        blood_engine::palette_query_with_blood(&db_path, session_id, &query, limit).await
+    {
+        if let Ok(mut g) = state.last_search_ms.lock() {
+            *g = ms;
+        }
+        return Ok(res);
+    }
+    Ok(SearchResponse {
+        ok: true,
+        engine: "rust-fallback".to_string(),
+        total_scanned: 0,
+        matches: Vec::new(),
+        elapsed_ms: 0.0,
+    })
+}
+
+#[tauri::command]
 pub async fn blood_local_code_search(
     query: String,
     repo_path: Option<String>,

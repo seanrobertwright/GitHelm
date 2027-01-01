@@ -2922,6 +2922,13 @@ fn parse_commit_summary(v: &Value) -> CommitSummary {
 }
 
 pub fn format_user_event_summary(kind: &str, payload: &Value) -> String {
+    if let Ok(payload_json) = serde_json::to_string(payload) {
+        if let Some(summary) =
+            crate::blood_engine::format_user_event_summary_with_blood(kind, &payload_json)
+        {
+            return summary;
+        }
+    }
     match kind {
         "PushEvent" => {
             let count = payload["commits"]
@@ -3148,6 +3155,11 @@ pub fn extract_failing_log_excerpt(raw_log: &str, max_lines: usize) -> (Option<u
 }
 
 pub fn parse_release_item(v: &Value) -> ReleaseItem {
+    if let Ok(raw_json) = serde_json::to_string(v) {
+        if let Some(item) = crate::blood_engine::parse_release_item_with_blood(&raw_json) {
+            return item;
+        }
+    }
     let tag_name = str_field(v, "tag_name");
     let raw_name = str_field(v, "name");
     ReleaseItem {
@@ -3178,6 +3190,11 @@ pub fn parse_release_item(v: &Value) -> ReleaseItem {
 }
 
 pub fn build_asset_upload_url(upload_url_template: &str, filename: &str) -> String {
+    if let Some(url) =
+        crate::blood_engine::build_asset_upload_url_with_blood(upload_url_template, filename)
+    {
+        return url;
+    }
     let base = upload_url_template
         .split('{')
         .next()
@@ -3187,6 +3204,9 @@ pub fn build_asset_upload_url(upload_url_template: &str, filename: &str) -> Stri
 }
 
 pub fn sanitize_artifact_filename(name: &str) -> String {
+    if let Some(cleaned) = crate::blood_engine::sanitize_artifact_filename_with_blood(name) {
+        return cleaned;
+    }
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -3217,6 +3237,10 @@ fn unquote_yaml_value(raw: &str) -> String {
 }
 
 pub fn parse_workflow_dispatch_inputs(yaml_content: &str) -> WorkflowDispatchSchema {
+    if let Some(schema) = crate::blood_engine::parse_workflow_dispatch_inputs_with_blood(yaml_content)
+    {
+        return schema;
+    }
     let lines: Vec<&str> = yaml_content.lines().collect();
     let mut dispatch_indent: Option<usize> = None;
     let mut dispatch_line_idx: Option<usize> = None;
@@ -3353,6 +3377,11 @@ fn urlencoding_simple(input: &str) -> String {
 }
 
 pub fn seal_github_secret(public_key_b64: &str, secret_value: &str) -> Result<String, String> {
+    if let Some(res) =
+        crate::blood_engine::seal_github_secret_with_blood(public_key_b64, secret_value)
+    {
+        return res;
+    }
     let raw_key = STANDARD
         .decode(public_key_b64.trim())
         .map_err(|e| format!("Invalid base64 public key: {e}"))?;
@@ -3367,6 +3396,9 @@ pub fn seal_github_secret(public_key_b64: &str, secret_value: &str) -> Result<St
 }
 
 fn summarize_security_status(err: &str) -> String {
+    if let Some(status) = crate::blood_engine::summarize_security_status_with_blood(err) {
+        return status;
+    }
     let lower = err.to_ascii_lowercase();
     if lower.contains("403") || lower.contains("not enabled") || lower.contains("disabled") {
         "disabled or missing scope".to_string()
@@ -3388,6 +3420,11 @@ fn severity_rank(severity: &str) -> u8 {
 }
 
 pub fn parse_dependabot_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    if let Ok(raw_json) = serde_json::to_string(v) {
+        if let Some(alerts) = crate::blood_engine::parse_dependabot_alerts_with_blood(&raw_json) {
+            return alerts;
+        }
+    }
     v.as_array()
         .cloned()
         .unwrap_or_default()
@@ -3440,6 +3477,13 @@ pub fn parse_dependabot_alerts(v: &Value) -> Vec<SecurityAlertItem> {
 }
 
 pub fn parse_secret_scanning_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    if let Ok(raw_json) = serde_json::to_string(v) {
+        if let Some(alerts) =
+            crate::blood_engine::parse_secret_scanning_alerts_with_blood(&raw_json)
+        {
+            return alerts;
+        }
+    }
     v.as_array()
         .cloned()
         .unwrap_or_default()
@@ -3480,6 +3524,12 @@ pub fn parse_secret_scanning_alerts(v: &Value) -> Vec<SecurityAlertItem> {
 }
 
 pub fn parse_code_scanning_alerts(v: &Value) -> Vec<SecurityAlertItem> {
+    if let Ok(raw_json) = serde_json::to_string(v) {
+        if let Some(alerts) = crate::blood_engine::parse_code_scanning_alerts_with_blood(&raw_json)
+        {
+            return alerts;
+        }
+    }
     v.as_array()
         .cloned()
         .unwrap_or_default()
@@ -3540,6 +3590,11 @@ pub fn merge_repo_topics(
     add_topics: &[String],
     remove_topics: &[String],
 ) -> Vec<String> {
+    if let Some(merged) =
+        crate::blood_engine::merge_repo_topics_with_blood(existing, add_topics, remove_topics)
+    {
+        return merged;
+    }
     let remove_set: std::collections::HashSet<String> = remove_topics
         .iter()
         .map(|t| t.trim().to_ascii_lowercase())
