@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GitHelm Clipper (Git It!)",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Bookmark GitHub repositories with tags & notes directly into your private Git-It hits.json repo, and open repos in GitHelm.",
   "permissions": ["storage"],
   "host_permissions": ["https://api.github.com/*"],
@@ -22,6 +22,6 @@
     "default_title": "GitHelm Clipper (Git It!) settings"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'"
   }
 }

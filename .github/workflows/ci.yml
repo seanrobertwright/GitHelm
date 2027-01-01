@@ -71,11 +71,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - name: Prepare sidecar resource placeholder for tauri-build
+      - name: Install Blood & compile native engine cdylib for Rust integration tests
         shell: pwsh
         run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install-blood.ps1"
+          pwsh -File "$env:RUNNER_TEMP\install-blood.ps1" -Version latest
+          $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
           New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
-          New-Item -ItemType File -Force -Path "src-tauri\binaries\githelm-engine.exe" | Out-Null
+          Push-Location engine
+          blood pkg update
+          blood build githelm_engine --emit cdylib -o "..\src-tauri\binaries\githelm-engine.dll"
+          blood build githelm_engine.main -o "..\src-tauri\binaries\githelm-engine.exe"
+          Pop-Location
       - name: Run Rust unit tests
         working-directory: src-tauri
         run: cargo test
