@@ -3,6 +3,8 @@ use crate::models::{
     LocalSymbolHit, LocalSymbolSearchResponse, SearchCandidate, SearchHit, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -10,6 +12,207 @@ use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+
+type BloodEngineCallFn = unsafe extern "C" fn(
+    cmd_ptr: *const u8,
+    cmd_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_buf_ptr: *mut u8,
+    out_buf_len: usize,
+    out_len: *mut u64,
+) -> i32;
+type BloodThreadEnterFn = unsafe extern "C" fn() -> i32;
+type BloodThreadLeaveFn = unsafe extern "C" fn();
+type BloodLastTrapCodeFn = unsafe extern "C" fn() -> i32;
+type BloodLastTrapMsgFn = unsafe extern "C" fn() -> *const std::ffi::c_char;
+
+struct BloodThreadGuard(BloodThreadLeaveFn);
+
+impl Drop for BloodThreadGuard {
+    fn drop(&mut self) {
+        unsafe { (self.0)() };
+    }
+}
+
+thread_local! {
+    static BLOOD_THREAD_GUARD: RefCell<Option<BloodThreadGuard>> = const { RefCell::new(None) };
+}
+
+struct BloodNativeLib {
+    _library: libloading::Library,
+    engine_call: BloodEngineCallFn,
+    thread_enter: BloodThreadEnterFn,
+    thread_leave: BloodThreadLeaveFn,
+    last_trap_code: BloodLastTrapCodeFn,
+    last_trap_msg: BloodLastTrapMsgFn,
+}
+
+// Function pointers live as long as `_library`, which is stored in a process-lifetime OnceLock.
+unsafe impl Send for BloodNativeLib {}
+unsafe impl Sync for BloodNativeLib {}
+
+impl BloodNativeLib {
+    fn load(path: &Path) -> Result<Self, String> {
+        // Ignore 0-byte CI placeholder files before asking the OS loader to open them.
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if meta.len() < 1024 {
+            return Err("blood cdylib is a placeholder".to_string());
+        }
+        unsafe {
+            let library = libloading::Library::new(path)
+                .map_err(|e| format!("failed loading blood cdylib {}: {e}", path.display()))?;
+            let engine_call: BloodEngineCallFn = *library
+                .get::<BloodEngineCallFn>(b"githelm_engine_call\0")
+                .map_err(|e| format!("missing githelm_engine_call: {e}"))?;
+            let thread_enter: BloodThreadEnterFn = *library
+                .get::<BloodThreadEnterFn>(b"blood_thread_enter\0")
+                .map_err(|e| format!("missing blood_thread_enter: {e}"))?;
+            let thread_leave: BloodThreadLeaveFn = *library
+                .get::<BloodThreadLeaveFn>(b"blood_thread_leave\0")
+                .map_err(|e| format!("missing blood_thread_leave: {e}"))?;
+            let last_trap_code: BloodLastTrapCodeFn = *library
+                .get::<BloodLastTrapCodeFn>(b"blood_last_trap_code\0")
+                .map_err(|e| format!("missing blood_last_trap_code: {e}"))?;
+            let last_trap_msg: BloodLastTrapMsgFn = *library
+                .get::<BloodLastTrapMsgFn>(b"blood_last_trap_msg\0")
+                .map_err(|e| format!("missing blood_last_trap_msg: {e}"))?;
+            Ok(Self {
+                _library: library,
+                engine_call,
+                thread_enter,
+                thread_leave,
+                last_trap_code,
+                last_trap_msg,
+            })
+        }
+    }
+
+    fn ensure_thread_registered(&self) {
+        BLOOD_THREAD_GUARD.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                unsafe {
+                    let _ = (self.thread_enter)();
+                }
+                *slot = Some(BloodThreadGuard(self.thread_leave));
+            }
+        });
+    }
+
+    fn call_with_initial_cap(
+        &self,
+        cmd_name: &str,
+        payload: &str,
+        initial_cap: usize,
+    ) -> Result<String, String> {
+        self.ensure_thread_registered();
+        let cmd_bytes = cmd_name.as_bytes();
+        let payload_bytes = payload.as_bytes();
+        let mut out_buf = vec![0u8; initial_cap.max(64)];
+
+        for attempt in 0..2 {
+            let mut out_len: u64 = 0;
+            let rc = unsafe {
+                (self.engine_call)(
+                    cmd_bytes.as_ptr(),
+                    cmd_bytes.len(),
+                    payload_bytes.as_ptr(),
+                    payload_bytes.len(),
+                    out_buf.as_mut_ptr(),
+                    out_buf.len(),
+                    &mut out_len,
+                )
+            };
+            let trap = unsafe { (self.last_trap_code)() };
+            if trap != 0 {
+                let msg = unsafe {
+                    let ptr = (self.last_trap_msg)();
+                    if ptr.is_null() {
+                        "unknown blood trap".to_string()
+                    } else {
+                        CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                    }
+                };
+                return Err(format!("blood cdylib trap ({trap}): {msg}"));
+            }
+
+            if rc == 0 {
+                let len = (out_len as usize).min(out_buf.len());
+                return String::from_utf8(out_buf[..len].to_vec())
+                    .map_err(|e| format!("blood cdylib returned invalid utf8: {e}"));
+            }
+
+            if rc == 2 && attempt == 0 {
+                let needed = out_len as usize;
+                if needed == 0 || needed > 64 * 1024 * 1024 {
+                    return Err(format!("blood cdylib requested invalid buffer size {needed}"));
+                }
+                out_buf.resize(needed, 0);
+                continue;
+            }
+
+            let len = (out_len as usize).min(out_buf.len());
+            let detail = String::from_utf8_lossy(&out_buf[..len]).to_string();
+            return Err(format!("blood cdylib error (rc={rc}): {detail}"));
+        }
+
+        Err("blood cdylib exhausted buffer retries".to_string())
+    }
+}
+
+static NATIVE_CDYLIB: OnceLock<Option<BloodNativeLib>> = OnceLock::new();
+
+pub fn locate_blood_engine_cdylib() -> Option<PathBuf> {
+    let lib_name = if cfg!(windows) {
+        "githelm-engine.dll"
+    } else if cfg!(target_os = "macos") {
+        "githelm-engine.dylib"
+    } else {
+        "githelm-engine.so"
+    };
+
+    let mut candidates = Vec::new();
+    if let Ok(custom) = std::env::var("GITHELM_BLOOD_CDYLIB") {
+        candidates.push(PathBuf::from(custom));
+    }
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            candidates.push(dir.join(lib_name));
+            candidates.push(dir.join("binaries").join(lib_name));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("src-tauri").join("binaries").join(lib_name));
+        candidates.push(cwd.join("binaries").join(lib_name));
+        candidates.push(cwd.join("..").join("src-tauri").join("binaries").join(lib_name));
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(lib_name));
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn native_cdylib() -> Option<&'static BloodNativeLib> {
+    NATIVE_CDYLIB
+        .get_or_init(|| {
+            let path = locate_blood_engine_cdylib()?;
+            BloodNativeLib::load(&path).ok()
+        })
+        .as_ref()
+}
+
+pub fn is_blood_cdylib_loaded() -> bool {
+    native_cdylib().is_some()
+}
+
+pub fn invoke_blood_cdylib_sync(
+    cmd_name: &str,
+    payload: &str,
+    initial_cap: usize,
+) -> Result<String, String> {
+    let lib = native_cdylib().ok_or("blood cdylib not loaded")?;
+    lib.call_with_initial_cap(cmd_name, payload, initial_cap)
+}
 
 struct BloodServeWorker {
     _child: Child,
@@ -69,6 +272,20 @@ impl BloodServeWorker {
 static SERVE_WORKER: OnceLock<Mutex<Option<BloodServeWorker>>> = OnceLock::new();
 
 pub async fn invoke_blood_serve(cmd_name: &str, payload: &str) -> Result<String, String> {
+    if let Some(lib) = native_cdylib() {
+        let cmd_owned = cmd_name.to_string();
+        let payload_owned = payload.to_string();
+        let initial_cap = payload.len().saturating_add(65536).min(1024 * 1024);
+        let res = tokio::task::spawn_blocking(move || {
+            lib.call_with_initial_cap(&cmd_owned, &payload_owned, initial_cap)
+        })
+        .await
+        .map_err(|e| format!("blood cdylib worker join error: {e}"))?;
+        if res.is_ok() {
+            return res;
+        }
+    }
+
     let bin = locate_blood_engine_binary().ok_or("blood engine binary not found")?;
     let lock = SERVE_WORKER.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().await;
@@ -331,15 +548,8 @@ pub async fn run_fuzzy_search(
             }
         }
     }
-    if let Some(bin) = locate_blood_engine_binary() {
-        if let Ok(mut res) = invoke_blood_search(&bin, query, limit, items).await {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            res.elapsed_ms = ms;
-            return (res, ms);
-        }
-    }
 
-    // Resilient pure-Rust fallback if sidecar binary isn't built yet
+    // Resilient pure-Rust fallback if neither cdylib nor sidecar binary is built yet
     let res = fallback_rust_search(query, limit, items);
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     (
@@ -351,46 +561,14 @@ pub async fn run_fuzzy_search(
     )
 }
 
-async fn invoke_blood_search(
-    bin: &Path,
-    query: &str,
-    limit: u64,
-    items: &[SearchCandidate],
-) -> Result<SearchResponse, String> {
-    let payload = serde_json::to_vec(&BloodSearchRequest {
-        query,
-        limit,
-        items,
-    })
-    .map_err(|e| e.to_string())?;
-
-    let mut cmd = Command::new(bin);
-    cmd.arg("search")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&payload)
-            .await
-            .map_err(|e| e.to_string())?;
-        drop(stdin);
-    }
-    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("blood search exited non-zero".to_string());
-    }
-    serde_json::from_slice::<SearchResponse>(&out.stdout).map_err(|e| e.to_string())
-}
-
 pub async fn scan_roots_with_blood(roots: &[String]) -> (Vec<BloodDiscoveredRepo>, f64, bool) {
     let started = Instant::now();
     if roots.is_empty() {
-        return (Vec::new(), 0.0, locate_blood_engine_binary().is_some());
+        return (
+            Vec::new(),
+            0.0,
+            is_blood_cdylib_loaded() || locate_blood_engine_binary().is_some(),
+        );
     }
 
     if let Ok(payload) = serde_json::to_string(&serde_json::json!({ "roots": roots })) {
@@ -398,26 +576,6 @@ pub async fn scan_roots_with_blood(roots: &[String]) -> (Vec<BloodDiscoveredRepo
             if let Ok(parsed) = serde_json::from_str::<BloodScanResponse>(&raw) {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 return (parsed.repos, ms, true);
-            }
-        }
-    }
-
-    if let Some(bin) = locate_blood_engine_binary() {
-        let mut cmd = Command::new(&bin);
-        cmd.arg("scan");
-        for r in roots {
-            cmd.arg(r);
-        }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-
-        if let Ok(out) = cmd.output().await {
-            if out.status.success() {
-                if let Ok(parsed) = serde_json::from_slice::<BloodScanResponse>(&out.stdout) {
-                    let ms = started.elapsed().as_secs_f64() * 1000.0;
-                    return (parsed.repos, ms, true);
-                }
             }
         }
     }
@@ -431,29 +589,6 @@ pub async fn analyze_diff_with_blood(patch: &str) -> DiffStatsReport {
     if let Ok(raw) = invoke_blood_serve("diff-stats", patch).await {
         if let Ok(rep) = serde_json::from_str::<DiffStatsReport>(&raw) {
             return rep;
-        }
-    }
-    if let Some(bin) = locate_blood_engine_binary() {
-        let mut cmd = Command::new(bin);
-        cmd.arg("diff-stats")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(patch.as_bytes()).await;
-                drop(stdin);
-            }
-            if let Ok(out) = child.wait_with_output().await {
-                if out.status.success() {
-                    if let Ok(rep) = serde_json::from_slice::<DiffStatsReport>(&out.stdout) {
-                        return rep;
-                    }
-                }
-            }
         }
     }
 
@@ -627,59 +762,10 @@ pub async fn run_local_code_search(
         }
     }
 
-    if let Some(bin) = locate_blood_engine_binary() {
-        if let Ok(mut res) =
-            invoke_blood_code_grep(&bin, query, roots, case_sensitive, limit).await
-        {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            res.elapsed_ms = ms;
-            return (res, ms);
-        }
-    }
-
     let mut res = fallback_rust_local_code_search(query, roots, case_sensitive, limit, 6);
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     res.elapsed_ms = ms;
     (res, ms)
-}
-
-async fn invoke_blood_code_grep(
-    bin: &Path,
-    query: &str,
-    roots: &[String],
-    case_sensitive: bool,
-    limit: u64,
-) -> Result<LocalCodeSearchResponse, String> {
-    let payload = serde_json::to_vec(&BloodCodeGrepRequest {
-        query,
-        roots,
-        case_sensitive,
-        limit,
-        max_depth: 6,
-    })
-    .map_err(|e| e.to_string())?;
-
-    let mut cmd = Command::new(bin);
-    cmd.arg("grep")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&payload)
-            .await
-            .map_err(|e| e.to_string())?;
-        drop(stdin);
-    }
-    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("blood grep exited non-zero".to_string());
-    }
-    serde_json::from_slice::<LocalCodeSearchResponse>(&out.stdout).map_err(|e| e.to_string())
 }
 
 fn fallback_skip_dir(name: &str) -> bool {

@@ -1,0 +1,72 @@
+namespace githelm_engine
+
+/// In-process C-ABI entry point for calling any GitHelm Blood engine command without IPC pipes.
+///
+/// Return codes:
+/// - `0`: success (`out_buf[0..out_len]` contains UTF-8 JSON response)
+/// - `1`: invalid UTF-8 or JSON payload (`out_buf[0..out_len]` contains JSON error if space permits)
+/// - `2`: `out_buf` too small (`out_len` is set to the exact required byte length for retry)
+@export("githelm_engine_call")
+pub fn githelm_engine_call(
+    cmd: [u8],
+    payload: [u8],
+    mut out_buf: [u8],
+    mut out_len: u64,
+) -> i32 {
+    provide { std.sys.Host } {
+        let cmd_str = match (try std.text.from_utf8_slice(cmd)).ok() {
+            .Some(s) => s
+            .None => {
+                let err = std.bytes.of_str(std.json.encode(ErrorReport {
+                    ok: false,
+                    error: "invalid_cmd_utf8",
+                }))
+                out_len = err.len()
+                if err.len() <= out_buf.len() {
+                    for i in 0..err.len() {
+                        out_buf[i] = err[i]
+                    }
+                }
+                return 1
+            }
+        }
+
+        let payload_str = match (try std.text.from_utf8_slice(payload)).ok() {
+            .Some(s) => s
+            .None => {
+                let err = std.bytes.of_str(std.json.encode(ErrorReport {
+                    ok: false,
+                    error: "invalid_payload_utf8",
+                }))
+                out_len = err.len()
+                if err.len() <= out_buf.len() {
+                    for i in 0..err.len() {
+                        out_buf[i] = err[i]
+                    }
+                }
+                return 1
+            }
+        }
+
+        let ok_flag = true
+        let response = handle_engine_command(cmd_str, payload_str) catch {
+            std.json.Bad { .. } => {
+                ok_flag = false
+                std.json.encode(ErrorReport {
+                    ok: false,
+                    error: "invalid_payload_json",
+                })
+            }
+        }
+
+        let bytes = std.bytes.of_str(response)
+        out_len = bytes.len()
+        if bytes.len() > out_buf.len() {
+            return 2
+        }
+        for i in 0..bytes.len() {
+            out_buf[i] = bytes[i]
+        }
+        if ok_flag { 0 } else { 1 }
+    }
+}
