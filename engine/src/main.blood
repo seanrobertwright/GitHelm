@@ -565,7 +565,7 @@ priv fn run_serve_loop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     0
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
 
     match cmd {
@@ -614,7 +614,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Clock, std.s
 
 /// Entry point for the GitHelm native Blood core engine.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
         try {
             let args = std.os.args()
             dispatch(args)?

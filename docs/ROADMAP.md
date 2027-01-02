@@ -26,18 +26,19 @@
 | **Wave 10** | `SHIPPED` (`v0.4.0`) | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
 | **Wave 11** | `SHIPPED` (`v0.4.0`) | `33d7e8d` (#26) | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
 | **v0.5.0 Total Blood Core** | `SHIPPED` (`v0.5.0`) | #28–#36 (`548ed13`) | **Phases 1–6 Complete:** In-process Blood C-ABI `cdylib`, concurrent Blood Git engine + native rebase editor, native `.blood`/15-lang highlighter + GFM Markdown + paired diffs, SQLite (`bsqlite`/`cache`) + resident `fuzzy` palette, DPAPI vault + audited `sealed_box.c` FFI, native HTTPS (`winhttp`/`libcurl`) + AI orchestrator + `jsonrpc` `blood_dispatch`, pure-Blood `githelm_core.wasm` (175 KB), native MCP stdio server (`githelm-engine mcp`), zero-C TUI (`githelm-engine tui`), and Blood background notification poller |
+| **Wave 12 (`v0.6.0`)** | `ON MAIN (UNRELEASED)` | #38–#43 | Deep Rust & JS slim-down (stripped `reqwest`, `chrono`, runtime `base64`, `highlight.js`, `react-markdown`, `rehype-*`, `remark-gfm`; ported Markdown/highlight to `githelm_core.wasm`), Blood `pkg/watch` live workspace watcher + scope-aware `#symbol` extractor, 1-click MCP agent registration + `githelm_pr_diff`/`githelm_pr_review`/`githelm_create_issue` tools, Org Command View + GitHub Projects v2 GraphQL boards + Team Review-Load Matrix, and raw-mode Interactive TUI v2 (`pkg/terminal`) with hunk staging & live CI log tailing |
 
 ---
 
-## 2. Next Planned Backlog — Wave 12 (`NEXT`)
+## 2. Wave 12 (`ON MAIN (UNRELEASED)`)
 
-All Waves 1–11 and Total Blood Migration Phases 1–6 are shipped in `v0.5.0`. Planned next milestones:
+All Wave 12 milestones are implemented on `main`, ready to tag `v0.6.0`:
 
-- **Deep Rust Slim-Down (`v0.6.0`):** Route remaining Rust REST wrappers through Blood `github-api` + `blood_dispatch`, drop `reqwest`/`chrono`/`base64` from `src-tauri/Cargo.toml`, and remove unused frontend `highlight.js`/`react-markdown` bundles once Browser Preview renders via `githelm_core.wasm`.
-- **Live File Watcher (`pkg/watch`) & Tree-Sitter AST (`pkg/tree_sitter`):** Real-time dirty-repo updates in Local Workshop and AST-powered `#symbol` go-to-definition.
-- **1-Click MCP Agent Registration & Extended Tools:** Auto-register `githelm-engine mcp` into Claude Code, Codex, and Antigravity configs from Settings, plus PR review / diff / issue-creation MCP tools.
-- **GitHub Projects v2 & Org Command View:** Cross-repo org dashboard, Projects v2 GraphQL boards, and team review-load matrix.
-- **Interactive TUI v2:** Raw-mode keyboard navigation, interactive hunk staging, and live CI log tailing over SSH.
+- [x] **Deep Rust & JS Slim-Down (`v0.6.0`):** Routed 100% of HTTP & base64 through Blood, dropped `reqwest`/`chrono`/runtime `base64` from `src-tauri/Cargo.toml`, ported Markdown & syntax highlighting into `githelm_core.wasm`, and removed `highlight.js`, `react-markdown`, `rehype-raw`, `rehype-sanitize`, and `remark-gfm` (-196 npm packages).
+- [x] **Live File Watcher (`pkg/watch`) & Scope-Aware `#symbol` Extractor:** Native OS filesystem watching emitting `githelm://workspace-changed` to auto-refresh Local Workshop, plus container-aware `#symbol` extraction (`impl`/`class`/`trait`/`service`, Go receivers, arrow functions).
+- [x] **1-Click MCP Agent Registration & Extended Tools:** Settings 1-click registration for Claude Code, Codex, and Antigravity, plus `githelm_pr_diff`, `githelm_pr_review`, and `githelm_create_issue` MCP tools.
+- [x] **GitHub Projects v2 & Org Command View:** Cross-repo org dashboard, Projects v2 GraphQL Kanban boards, and Team Review-Load Matrix (`G O`).
+- [x] **Interactive TUI v2 (`pkg/terminal`):** Raw-mode keyboard navigation (`j/k`, arrows, `1-5`), interactive hunk staging (`s`/`u`), and live CI job log tailing over SSH.
 
 ---
 

@@ -1,10 +1,183 @@
 namespace githelm_engine
 
-/// Renders a single zero-C ANSI frame of the GitHelm Terminal Cockpit (`githelm-engine tui`).
-pub fn render_tui_frame_blood(
-    active_tab: u64,
-    roots: Vec<str>,
-    db_path: str,
+/// Decoded raw-mode keystroke for GitHelm Interactive TUI v2.
+@derive(Copy, Eq, Show)
+pub enum TuiKey {
+    Tab1
+    Tab2
+    Tab3
+    Tab4
+    Tab5
+    Up
+    Down
+    Enter
+    Stage
+    Unstage
+    Refresh
+    Quit
+    Unknown
+}
+
+/// Interactive TUI v2 session state.
+pub struct TuiState {
+    pub active_tab: u64 = 1
+    pub roots: Vec<str> = []
+    pub db_path: str = ""
+    pub ci_repo: str = ""
+    pub selected_repo_idx: u64 = 0
+    pub selected_hunk_idx: u64 = 0
+    pub status_msg: str = ""
+    pub cached_ci_tail: str = ""
+}
+
+/// Decodes raw terminal bytes (including ANSI CSI arrows and Ctrl+C) into a `TuiKey`.
+pub fn decode_tui_key_blood(raw: [u8]) -> TuiKey {
+    if raw.is_empty() {
+        return .Unknown
+    }
+    let b0 = raw[0]
+    if b0 == 3 || b0 == 'q' || b0 == 'Q' {
+        return .Quit
+    }
+    if b0 == 27 && raw.len() >= 3 && raw[1] == '[' {
+        if raw[2] == 'A' { return .Up }
+        if raw[2] == 'B' { return .Down }
+        return .Unknown
+    }
+    match b0 {
+        '1' => .Tab1
+        '2' => .Tab2
+        '3' => .Tab3
+        '4' => .Tab4
+        '5' => .Tab5
+        'k' | 'K' => .Up
+        'j' | 'J' => .Down
+        '\r' | '\n' => .Enter
+        's' | 'S' => .Stage
+        'u' | 'U' => .Unstage
+        'r' | 'R' => .Refresh
+        _ => .Unknown
+    }
+}
+
+priv fn fetch_ci_tail_for_repo(
+    repo_slug: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeHttp } {
+    if repo_slug.trim().is_empty() {
+        return "Pass --ci-repo owner/repo (or select a local repo with a GitHub origin remote) and press [r] to tail CI logs."
+    }
+    let tok = resolve_mcp_github_token("")
+    let runs_res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/repos/$repo_slug/actions/runs?per_page=1",
+        token: tok.clone(),
+    })
+    if !runs_res.ok {
+        return "Failed fetching workflow runs for $repo_slug (HTTP ${runs_res.status}): ${runs_res.error}"
+    }
+    let r_bytes = std.bytes.of_str(runs_res.body)
+    let rc = std.json.Cursor.new(r_bytes.view_of())
+    let run_id: u64 = 0
+    let run_name = ""
+    let run_status = ""
+    if (try rc.field("workflow_runs")).ok() is .Some(arr) {
+        let arr_cur = arr
+        if ((try arr_cur.next_elem()).ok() ?? Option.None) is .Some(first) {
+            run_id = c_u64(first, "id")
+            run_name = c_str(first, "name")
+            run_status = c_str(first, "conclusion")
+            if run_status.is_empty() {
+                run_status = c_str(first, "status")
+            }
+        }
+    }
+    if run_id == 0 {
+        return "No GitHub Actions workflow runs found for $repo_slug."
+    }
+
+    let jobs_res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/repos/$repo_slug/actions/runs/$run_id/jobs?per_page=10",
+        token: tok.clone(),
+    })
+    if !jobs_res.ok {
+        return "Run #$run_id ($run_name · $run_status) — failed listing jobs (HTTP ${jobs_res.status})."
+    }
+    let j_bytes = std.bytes.of_str(jobs_res.body)
+    let jc = std.json.Cursor.new(j_bytes.view_of())
+    let target_job_id: u64 = 0
+    let target_job_name = ""
+    if (try jc.field("jobs")).ok() is .Some(jarr) {
+        let jarr_cur = jarr
+        loop {
+            let next = (try jarr_cur.next_elem()).ok() ?? Option.None
+            let .Some(job) = next else { break }
+            let jid = c_u64(job, "id")
+            let jname = c_str(job, "name")
+            let jconc = c_str(job, "conclusion")
+            if target_job_id == 0 || jconc == "failure" {
+                target_job_id = jid
+                target_job_name = jname
+                if jconc == "failure" { break }
+            }
+        }
+    }
+    if target_job_id == 0 {
+        return "Run #$run_id ($run_name · $run_status) — no jobs reported yet."
+    }
+
+    let log_res = github_api_call_blood(GitHubApiRequest {
+        method: "GET",
+        path_or_url: "/repos/$repo_slug/actions/jobs/$target_job_id/logs",
+        token: tok,
+        accept: "*/*",
+    })
+    if !log_res.ok {
+        return "Run #$run_id ($run_name · $run_status) · Job: $target_job_name — log HTTP ${log_res.status}"
+    }
+    let excerpt = extract_ci_excerpt_blood(log_res.body, 32768, 22)
+    "Run #$run_id ($run_name · $run_status) · Job: $target_job_name\n\n${excerpt.excerpt}"
+}
+
+priv fn load_repo_hunks(repo_path: str) -> Vec<ParsedDiffHunk> needs { std.sys.Process } {
+    if repo_path.is_empty() {
+        return []
+    }
+    let diff_res = run_git_action_blood(GitActionRequest {
+        repo_path: repo_path.clone(),
+        args: ["diff", "--no-color"],
+    })
+    if !diff_res.ok || diff_res.stdout.trim().is_empty() {
+        return []
+    }
+    parse_diff_hunks_blood(diff_res.stdout).hunks
+}
+
+priv fn apply_hunk_stage_blood(
+    repo_path: str,
+    patch: str,
+    unstage: bool,
+) -> str needs { std.sys.Process } {
+    let args: Vec<str> = if unstage {
+        ["apply", "--cached", "-R", "--whitespace=nowarn", "-"]
+    } else {
+        ["apply", "--cached", "--whitespace=nowarn", "-"]
+    }
+    let res = run_git_action_blood(GitActionRequest {
+        repo_path: repo_path.clone(),
+        args,
+        stdin_data: .Some(patch.clone()),
+    })
+    if res.ok {
+        if unstage { "Unstaged selected hunk." } else { "Staged selected hunk." }
+    } else {
+        "Hunk apply failed: ${res.stderr.trim()}"
+    }
+}
+
+/// Renders a full ANSI frame of GitHelm Interactive TUI v2.
+pub fn render_tui_v2_frame_blood(
+    st: TuiState,
 ) -> str needs { std.sys.Fs, std.sys.Process } {
     let out = ""
     let crimson = "\x1b[1;31m"
@@ -16,41 +189,93 @@ pub fn render_tui_frame_blood(
     let reset = "\x1b[0m"
 
     out.push("${crimson}╔══════════════════════════════════════════════════════════════════════════════╗${reset}\n")
-    out.push("${crimson}║${reset} ${bold}GitHelm Terminal Cockpit${reset} ${dim}(${ENGINE_VERSION} · zero-C ANSI TUI)${reset}              ${crimson}║${reset}\n")
+    out.push("${crimson}║${reset} ${bold}GitHelm Terminal Cockpit v2${reset} ${dim}(${ENGINE_VERSION} · raw-mode Blood TUI)${reset}         ${crimson}║${reset}\n")
     out.push("${crimson}╚══════════════════════════════════════════════════════════════════════════════╝${reset}\n")
 
-    let t1 = if active_tab == 1 { "${crimson}[1: Local Workspace]${reset}" } else { "${dim}[1: Local Workspace]${reset}" }
-    let t2 = if active_tab == 2 { "${crimson}[2: Smart Inbox]${reset}" } else { "${dim}[2: Smart Inbox]${reset}" }
-    let t3 = if active_tab == 3 { "${crimson}[3: Git-It Hits]${reset}" } else { "${dim}[3: Git-It Hits]${reset}" }
-    let t4 = if active_tab == 4 { "${crimson}[4: Engine Health]${reset}" } else { "${dim}[4: Engine Health]${reset}" }
-    out.push(" $t1  $t2  $t3  $t4\n")
+    let t1 = if st.active_tab == 1 { "${crimson}[1: Workspace]${reset}" } else { "${dim}[1: Workspace]${reset}" }
+    let t2 = if st.active_tab == 2 { "${crimson}[2: Hunks]${reset}" } else { "${dim}[2: Hunks]${reset}" }
+    let t3 = if st.active_tab == 3 { "${crimson}[3: CI Tail]${reset}" } else { "${dim}[3: CI Tail]${reset}" }
+    let t4 = if st.active_tab == 4 { "${crimson}[4: Inbox]${reset}" } else { "${dim}[4: Inbox]${reset}" }
+    let t5 = if st.active_tab == 5 { "${crimson}[5: Hits/Health]${reset}" } else { "${dim}[5: Hits/Health]${reset}" }
+    out.push(" $t1  $t2  $t3  $t4  $t5\n")
     out.push("${dim}────────────────────────────────────────────────────────────────────────────────${reset}\n")
 
-    match active_tab {
+    match st.active_tab {
         1 => {
-            if roots.is_empty() {
+            if st.roots.is_empty() {
                 out.push(" ${dim}No workspace roots passed. Run: githelm-engine tui <root_dir>${reset}\n")
             } else {
-                let hydrated = hydrate_workspace_repos_blood(roots)
-                let audit = summarize_workspace_audit_blood(hydrated.repos.clone())
+                let hydrated = hydrate_workspace_repos_blood(st.roots)
+                let audit = summarize_workspace_audit_blood(hydrated.repos)
                 out.push(" ${bold}Workspace Audit:${reset} ${audit.total} repos · ${green}${audit.clean} clean${reset} · ${yellow}${audit.dirty} dirty${reset} · ${cyan}↑${audit.ahead}${reset} · ↓${audit.behind} · ${crimson}${audit.conflicted} conflicted${reset}\n\n")
-                let shown: u64 = 0
+                let idx: u64 = 0
                 for r in hydrated.repos {
-                    if shown >= 15 { break }
+                    if idx >= 15 { break }
+                    let marker = if idx == st.selected_repo_idx { "${crimson}▶${reset}" } else { " " }
                     let state_badge = if r.changed_files.is_empty() {
                         "${green}clean${reset}"
                     } else {
                         "${yellow}${r.changed_files.len()} changed${reset}"
                     }
-                    out.push("  ${bold}${r.name}${reset} ${cyan}(${r.branch})${reset}  $state_badge  ↑${r.ahead} ↓${r.behind}  ${dim}${r.last_commit_summary}${reset}\n")
-                    shown += 1
+                    out.push(" $marker ${bold}${r.name}${reset} ${cyan}(${r.branch})${reset}  $state_badge  ↑${r.ahead} ↓${r.behind}  ${dim}${r.last_commit_summary}${reset}\n")
+                    idx += 1
                 }
             }
         }
         2 => {
+            let repo_path = if !st.roots.is_empty() {
+                let hydrated = hydrate_workspace_repos_blood(st.roots)
+                if !hydrated.repos.is_empty() {
+                    let pick = if st.selected_repo_idx < hydrated.repos.len() { st.selected_repo_idx } else { 0 }
+                    hydrated.repos[pick].path.clone()
+                } else {
+                    st.roots[0].clone()
+                }
+            } else {
+                ""
+            }
+            out.push(" ${bold}Interactive Hunk Staging${reset} ${dim}($repo_path)${reset}\n\n")
+            let hunks = load_repo_hunks(repo_path)
+            if hunks.is_empty() {
+                out.push("  ${green}Working tree has no unstaged diff hunks.${reset}\n")
+            } else {
+                let pick = if st.selected_hunk_idx < hunks.len() { st.selected_hunk_idx } else { 0 }
+                out.push("  ${bold}Hunk ${pick + 1}/${hunks.len()}:${reset} ${cyan}${hunks[pick].header}${reset}\n")
+                let shown: u64 = 0
+                for line in hunks[pick].lines {
+                    if shown >= 16 { break }
+                    if line.starts_with("+") {
+                        out.push("  ${green}$line${reset}\n")
+                    } else if line.starts_with("-") {
+                        out.push("  ${crimson}$line${reset}\n")
+                    } else {
+                        out.push("  ${dim}$line${reset}\n")
+                    }
+                    shown += 1
+                }
+            }
+        }
+        3 => {
+            out.push(" ${bold}Live CI Job Log Tail${reset} ${cyan}${st.ci_repo}${reset}\n\n")
+            if st.cached_ci_tail.is_empty() {
+                out.push("  ${dim}Press [r] to fetch the latest GitHub Actions job log tail.${reset}\n")
+            } else {
+                let shown: u64 = 0
+                for line in st.cached_ci_tail.lines() {
+                    if shown >= 18 { break }
+                    if line.contains("error") || line.contains("FAIL") || line.contains("Error") {
+                        out.push("  ${crimson}$line${reset}\n")
+                    } else {
+                        out.push("  $line\n")
+                    }
+                    shown += 1
+                }
+            }
+        }
+        4 => {
             out.push(" ${bold}Smart Triage Inbox (Cached in SQLite)${reset}\n\n")
-            if !db_path.is_empty() {
-                let got = store_get_blood(StoreGetRequest { db_path: db_path.clone(), session_id: 0, key: "notifications" })
+            if !st.db_path.is_empty() {
+                let got = store_get_blood(StoreGetRequest { db_path: st.db_path.clone(), session_id: 0, key: "notifications" })
                 if got.found && !got.value_json.is_empty() {
                     let bytes = std.bytes.of_str(got.value_json)
                     let cur = std.json.Cursor.new(bytes.view_of())
@@ -77,33 +302,9 @@ pub fn render_tui_frame_blood(
                 out.push("  ${dim}Pass --db <githelm.db> to inspect cached inbox.${reset}\n")
             }
         }
-        3 => {
-            out.push(" ${bold}Git-It Bookmarks (Cached in SQLite)${reset}\n\n")
-            if !db_path.is_empty() {
-                let got = store_get_blood(StoreGetRequest { db_path: db_path.clone(), session_id: 0, key: "git_it_hits" })
-                if got.found {
-                    if (try std.json.decode<GitItDocumentModel>(got.value_json)).ok() is .Some(doc) {
-                        let shown: u64 = 0
-                        for h in doc.hits {
-                            if shown >= 15 { break }
-                            let pin = if h.pinned { "${crimson}★${reset} " } else { "  " }
-                            out.push("  $pin${bold}${h.fullName}${reset}  ${dim}${h.description}${reset}\n")
-                            shown += 1
-                        }
-                        if shown == 0 {
-                            out.push("  ${dim}No Git-It bookmarks cached.${reset}\n")
-                        }
-                    }
-                } else {
-                    out.push("  ${dim}No cached Git-It bookmarks found.${reset}\n")
-                }
-            } else {
-                out.push("  ${dim}Pass --db <githelm.db> to inspect cached bookmarks.${reset}\n")
-            }
-        }
         _ => {
-            let stats = if !db_path.is_empty() {
-                store_stats_blood(StoreStatsRequest { db_path: db_path.clone(), session_id: 0 })
+            let stats = if !st.db_path.is_empty() {
+                store_stats_blood(StoreStatsRequest { db_path: st.db_path.clone(), session_id: 0 })
             } else {
                 StoreStatsResponse { ok: true, engine: ENGINE_VERSION, entries: 0, last_synced: .None, mem_entries: 0, palette_entries: 0 }
             }
@@ -111,20 +312,104 @@ pub fn render_tui_frame_blood(
             out.push(" ${bold}SQLite Cache Entries:${reset} ${stats.entries}\n")
             let synced = stats.last_synced ?? "never"
             out.push(" ${bold}Last Synced:${reset} $synced\n")
-            out.push(" ${bold}Modes:${reset} cdylib C-ABI · NDJSON serve · JSON-RPC 2.0 · MCP stdio · Wasm32 · TUI\n")
+            out.push(" ${bold}Modes:${reset} cdylib C-ABI · NDJSON serve · JSON-RPC 2.0 · MCP stdio · Wasm32 · Watch · TUI v2\n")
         }
     }
 
+    if !st.status_msg.is_empty() {
+        out.push("\n ${yellow}${st.status_msg}${reset}\n")
+    }
     out.push("${dim}────────────────────────────────────────────────────────────────────────────────${reset}\n")
-    out.push(" ${dim}Keys: [1-4] switch view · [r] refresh · [q] quit${reset}\n")
+    out.push(" ${dim}Keys: [1-5] tabs · [j/k or ↑/↓] select · [Enter] hunks · [s/u] stage/unstage · [r] refresh · [q] quit${reset}\n")
     out
 }
 
-/// Runs the Blood Terminal Cockpit (`githelm-engine tui [--snapshot] [--db <path>] [roots...]`).
-pub fn run_tui_blood(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// Backward-compatible single-frame renderer used by tests and snapshots.
+priv fn render_tui_frame_blood(
+    active_tab: u64,
+    roots: Vec<str>,
+    db_path: str,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let mapped_tab = if active_tab == 4 { 5 } else { active_tab }
+    render_tui_v2_frame_blood(TuiState {
+        active_tab: mapped_tab,
+        roots: roots.clone(),
+        db_path: db_path.clone(),
+    })
+}
+
+priv fn apply_tui_key(
+    key: TuiKey,
+    mut st: TuiState,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeHttp } {
+    match key {
+        .Quit => return false
+        .Tab1 => { st.active_tab = 1; st.status_msg = "" }
+        .Tab2 => { st.active_tab = 2; st.selected_hunk_idx = 0; st.status_msg = "" }
+        .Tab3 => {
+            st.active_tab = 3
+            if st.cached_ci_tail.is_empty() && !st.ci_repo.is_empty() {
+                st.cached_ci_tail = fetch_ci_tail_for_repo(st.ci_repo)
+            }
+        }
+        .Tab4 => { st.active_tab = 4; st.status_msg = "" }
+        .Tab5 => { st.active_tab = 5; st.status_msg = "" }
+        .Down => {
+            if st.active_tab == 1 {
+                st.selected_repo_idx += 1
+            } else if st.active_tab == 2 {
+                st.selected_hunk_idx += 1
+            }
+        }
+        .Up => {
+            if st.active_tab == 1 && st.selected_repo_idx > 0 {
+                st.selected_repo_idx -= 1
+            } else if st.active_tab == 2 && st.selected_hunk_idx > 0 {
+                st.selected_hunk_idx -= 1
+            }
+        }
+        .Enter => {
+            if st.active_tab == 1 {
+                st.active_tab = 2
+                st.selected_hunk_idx = 0
+                st.status_msg = ""
+            }
+        }
+        .Stage | .Unstage => {
+            if st.active_tab == 2 && !st.roots.is_empty() {
+                let hydrated = hydrate_workspace_repos_blood(st.roots)
+                let repo_path = if !hydrated.repos.is_empty() {
+                    let pick = if st.selected_repo_idx < hydrated.repos.len() { st.selected_repo_idx } else { 0 }
+                    hydrated.repos[pick].path.clone()
+                } else {
+                    st.roots[0].clone()
+                }
+                let hunks = load_repo_hunks(repo_path)
+                if !hunks.is_empty() {
+                    let pick = if st.selected_hunk_idx < hunks.len() { st.selected_hunk_idx } else { 0 }
+                    st.status_msg = apply_hunk_stage_blood(repo_path, hunks[pick].patch.clone(), key is .Unstage)
+                }
+            }
+        }
+        .Refresh => {
+            if st.active_tab == 3 {
+                st.cached_ci_tail = fetch_ci_tail_for_repo(st.ci_repo)
+                st.status_msg = "Refreshed CI job log tail."
+            } else {
+                st.status_msg = "Refreshed."
+            }
+        }
+        .Unknown => {}
+    }
+    true
+}
+
+/// Runs the Blood Terminal Cockpit v2 (`githelm-engine tui [--snapshot] [--db <path>] [--ci-repo owner/repo] [roots...]`).
+pub fn run_tui_blood(
+    args: Vec<str>,
+) -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, NativeHttp } fails { std.sys.IoError } {
     let snapshot = false
-    let db_path = ""
-    let roots: Vec<str> = []
+    let st = TuiState {}
 
     let i: u64 = 1
     while i < args.len() {
@@ -133,24 +418,53 @@ pub fn run_tui_blood(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
             snapshot = true
         } else if arg == "--db" && (i + 1) < args.len() {
             i += 1
-            db_path = args[i].clone()
+            st.db_path = args[i].clone()
+        } else if arg == "--ci-repo" && (i + 1) < args.len() {
+            i += 1
+            st.ci_repo = args[i].clone()
         } else {
-            roots.push(arg)
+            st.roots.push(arg)
         }
         i += 1
     }
 
     if snapshot {
-        let frame = render_tui_frame_blood(1, roots, db_path)
+        let frame = render_tui_v2_frame_blood(st)
         std.sys.Stdio.write_out(frame)?
         return 0
     }
 
-    let active_tab: u64 = 1
+    let host = terminal.Host.open()
+    if host.is_tty() {
+        let read_buf = Vec.filled<u8>(32, 0)
+        loop {
+            let clear_seq = "\x1b[2J\x1b[H"
+            let clear_bytes = std.bytes.of_str(clear_seq)
+            let _ = host.write(clear_bytes.view_of())
+            let frame = render_tui_v2_frame_blood(st)
+            let frame_bytes = std.bytes.of_str(frame)
+            let _ = host.write(frame_bytes.view_of())
+
+            let deadline = host.now() + 250_000_000u64
+            let n = host.read(deadline, mut read_buf.items.slice_mut(0, 32))
+            if n > 0 {
+                let slice = read_buf.slice(0, n.to_u64())
+                let key = decode_tui_key_blood(slice.view_of())
+                if !apply_tui_key(key, mut st) {
+                    break
+                }
+            }
+        }
+        let _ = host.close()
+        return 0
+    }
+    let _ = host.close()
+
+    // Non-TTY fallback (line-buffered stdin)
     let input_buf = std.bytes.Bytes.with_capacity(64)
     loop {
         std.sys.Stdio.write_out("\x1b[2J\x1b[H")?
-        let frame = render_tui_frame_blood(active_tab, roots.clone(), db_path.clone())
+        let frame = render_tui_v2_frame_blood(st)
         std.sys.Stdio.write_out(frame)?
         std.sys.Stdio.write_out("> ")?
 
@@ -160,14 +474,30 @@ pub fn run_tui_blood(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
             break
         }
         let cmd = ((try input_buf.to_str()).ok() ?? "").trim()
-        match cmd {
-            "q" | "quit" | "exit" => break
-            "1" => active_tab = 1
-            "2" => active_tab = 2
-            "3" => active_tab = 3
-            "4" => active_tab = 4
-            _ => {}
+        let cmd_bytes = std.bytes.of_str(cmd)
+        let key = decode_tui_key_blood(cmd_bytes.view_of())
+        if !apply_tui_key(key, mut st) {
+            break
         }
     }
     0
+}
+
+test "tui v2 raw key decoding and multi-tab frame rendering" {
+    let up_bytes = std.bytes.of_str("\x1b[A")
+    let dn_bytes = std.bytes.of_str("\x1b[B")
+    let stage_bytes = std.bytes.of_str("s")
+    let quit_bytes = std.bytes.of_str("\x03")
+    assert decode_tui_key_blood(up_bytes.view_of()) == .Up
+    assert decode_tui_key_blood(dn_bytes.view_of()) == .Down
+    assert decode_tui_key_blood(stage_bytes.view_of()) == .Stage
+    assert decode_tui_key_blood(quit_bytes.view_of()) == .Quit
+
+    provide { std.sys.Host } {
+        let f2 = render_tui_v2_frame_blood(TuiState { active_tab: 2 })
+        assert f2.contains("Interactive Hunk Staging")
+        let f3 = render_tui_v2_frame_blood(TuiState { active_tab: 3, ci_repo: "sean/GitHelm", cached_ci_tail: "error: build failed" })
+        assert f3.contains("Live CI Job Log Tail")
+        assert f3.contains("error: build failed")
+    }
 }
