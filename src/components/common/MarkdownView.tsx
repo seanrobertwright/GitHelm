@@ -1,10 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeRaw from 'rehype-raw';
-import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
-import hljs from 'highlight.js';
-import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
+import { useEffect, useState } from 'react';
+import { api, openExternalUrl } from '../../lib/api';
 
 export interface MarkdownRepoContext {
   owner: string;
@@ -18,26 +13,6 @@ interface MarkdownViewProps {
   className?: string;
   repoContext?: MarkdownRepoContext;
 }
-
-const githubSanitizeSchema = {
-  ...defaultSchema,
-  attributes: {
-    ...defaultSchema.attributes,
-    '*': [...(defaultSchema.attributes?.['*'] ?? []), 'align'],
-    img: [
-      ...(defaultSchema.attributes?.img ?? []),
-      'src',
-      'alt',
-      'title',
-      'width',
-      'height',
-      'align',
-    ],
-    code: [...(defaultSchema.attributes?.code ?? []), ['className']],
-    span: [...(defaultSchema.attributes?.span ?? []), ['className']],
-    details: [...(defaultSchema.attributes?.details ?? []), 'open'],
-  },
-};
 
 export function normalizeRepoRelativePath(relativeUrl: string, currentFilePath?: string): string {
   const cleanUrl = relativeUrl.split('#')[0].split('?')[0];
@@ -95,40 +70,50 @@ export function slugifyHeading(text: string): string {
     .replace(/\s+/g, '-');
 }
 
-function extractNodeText(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(extractNodeText).join('');
-  if (node && typeof node === 'object' && 'props' in node) {
-    const props = (node as { props?: { children?: ReactNode } }).props;
-    return extractNodeText(props?.children);
-  }
-  return '';
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
+const FALLBACK_KEYWORDS = new Set([
+  'pub', 'priv', 'fn', 'struct', 'enum', 'trait', 'impl', 'service', 'layer', 'needs', 'fails',
+  'provide', 'let', 'mut', 'const', 'var', 'function', 'return', 'if', 'else', 'for', 'in',
+  'while', 'loop', 'match', 'switch', 'case', 'break', 'continue', 'try', 'catch', 'import',
+  'export', 'from', 'default', 'async', 'await', 'class', 'interface', 'type', 'def', 'func',
+  'package', 'namespace', 'mod', 'use', 'where', 'test', 'assert',
+]);
+
+/**
+ * Lightweight zero-dependency synchronous fallback used only for the initial paint before
+ * Blood C-ABI (desktop) or `githelm_core.wasm` (browser preview) responds.
+ */
 export function highlightCodeHtml(code: string, langHint?: string): string {
-  const normalized = (langHint || '').toLowerCase().replace(/^language-/, '');
-  const mapped = normalized === 'blood' ? 'rust' : normalized;
-  try {
-    if (mapped && hljs.getLanguage(mapped)) {
-      return hljs.highlight(code, { language: mapped, ignoreIllegals: true }).value;
-    }
-    return hljs.highlightAuto(code).value;
-  } catch {
-    return code
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  const normalized = (langHint || '').toLowerCase().replace(/^language-/, '').trim();
+  if (!code || normalized === 'text' || normalized === 'xml' || normalized === 'html') {
+    return escapeHtml(code);
   }
+  return code
+    .split('\n')
+    .map((line) => {
+      const escaped = escapeHtml(line);
+      if (escaped.trimStart().startsWith('//')) {
+        return `<span class="hljs-comment">${escaped}</span>`;
+      }
+      return escaped.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (word) =>
+        FALLBACK_KEYWORDS.has(word) ? `<span class="hljs-keyword">${word}</span>` : word,
+      );
+    })
+    .join('\n');
 }
 
 export function MarkdownView({ content, className = '', repoContext }: MarkdownViewProps) {
   const [bloodHtml, setBloodHtml] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isTauriRuntime()) {
-      setBloodHtml(null);
-      return;
-    }
     let cancelled = false;
     api
       .bloodRenderMarkdown(content, repoContext)
@@ -149,105 +134,29 @@ export function MarkdownView({ content, className = '', repoContext }: MarkdownV
     repoContext?.filePath,
   ]);
 
-  if (bloodHtml !== null) {
-    return (
-      <div
-        className={`gh-markdown ${className}`}
-        onClick={(e) => {
-          const anchor = (e.target as HTMLElement | null)?.closest('a');
-          const href = anchor?.getAttribute('href');
-          if (!href) return;
-          if (href.startsWith('#')) {
-            e.preventDefault();
-            document.getElementById(href.slice(1))?.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start',
-            });
-          } else if (/^https?:\/\//i.test(href)) {
-            e.preventDefault();
-            openExternalUrl(href);
-          }
-        }}
-        dangerouslySetInnerHTML={{ __html: bloodHtml }}
-      />
-    );
-  }
+  const renderedHtml =
+    bloodHtml ??
+    `<p>${escapeHtml(content).replace(/\n/g, '<br />')}</p>`;
 
   return (
-    <div className={`gh-markdown ${className}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw, [rehypeSanitize, githubSanitizeSchema]]}
-        components={{
-          h1: ({ children, ...props }) => (
-            <h1 id={slugifyHeading(extractNodeText(children))} {...props}>
-              {children}
-            </h1>
-          ),
-          h2: ({ children, ...props }) => (
-            <h2 id={slugifyHeading(extractNodeText(children))} {...props}>
-              {children}
-            </h2>
-          ),
-          h3: ({ children, ...props }) => (
-            <h3 id={slugifyHeading(extractNodeText(children))} {...props}>
-              {children}
-            </h3>
-          ),
-          h4: ({ children, ...props }) => (
-            <h4 id={slugifyHeading(extractNodeText(children))} {...props}>
-              {children}
-            </h4>
-          ),
-          img: ({ src, alt, ...props }) => {
-            const resolvedSrc = resolveRepoMarkdownUrl(src, 'image', repoContext);
-            return <img {...props} src={resolvedSrc} alt={alt ?? ''} loading="lazy" />;
-          },
-          a: ({ href, children, ...props }) => {
-            const resolvedHref = resolveRepoMarkdownUrl(href, 'link', repoContext);
-            return (
-              <a
-                {...props}
-                href={resolvedHref}
-                onClick={(e) => {
-                  if (!resolvedHref) return;
-                  if (resolvedHref.startsWith('#')) {
-                    e.preventDefault();
-                    const targetId = resolvedHref.slice(1);
-                    const target = document.getElementById(targetId);
-                    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  } else if (/^https?:\/\//i.test(resolvedHref)) {
-                    e.preventDefault();
-                    openExternalUrl(resolvedHref);
-                  }
-                }}
-              >
-                {children}
-              </a>
-            );
-          },
-          code: ({ className: codeClass, children, ...props }) => {
-            const raw = String(children).replace(/\n$/, '');
-            const isBlock = Boolean(codeClass) || raw.includes('\n');
-            if (!isBlock) {
-              return (
-                <code className={codeClass} {...props}>
-                  {children}
-                </code>
-              );
-            }
-            const html = highlightCodeHtml(raw, codeClass);
-            return (
-              <code
-                className={`hljs ${codeClass || ''}`}
-                dangerouslySetInnerHTML={{ __html: html }}
-              />
-            );
-          },
-        }}
-      >
-        {content}
-      </ReactMarkdown>
-    </div>
+    <div
+      className={`gh-markdown ${className}`}
+      onClick={(e) => {
+        const anchor = (e.target as HTMLElement | null)?.closest('a');
+        const href = anchor?.getAttribute('href');
+        if (!href) return;
+        if (href.startsWith('#')) {
+          e.preventDefault();
+          document.getElementById(href.slice(1))?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        } else if (/^https?:\/\//i.test(href)) {
+          e.preventDefault();
+          openExternalUrl(href);
+        }
+      }}
+      dangerouslySetInnerHTML={{ __html: renderedHtml }}
+    />
   );
 }

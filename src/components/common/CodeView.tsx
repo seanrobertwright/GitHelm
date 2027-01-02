@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
-import { api, isTauriRuntime } from '../../lib/api';
+import { api } from '../../lib/api';
 import { highlightCodeHtml } from './MarkdownView';
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -51,10 +51,6 @@ export function CodeView({ filename, content }: CodeViewProps) {
   );
 
   useEffect(() => {
-    if (!isTauriRuntime()) {
-      setBloodResult(null);
-      return;
-    }
     let cancelled = false;
     api
       .bloodHighlightCode(content, filename)

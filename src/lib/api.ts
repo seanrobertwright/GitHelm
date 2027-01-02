@@ -746,11 +746,36 @@ export const api = {
       removeTopics,
     }),
 
-  bloodHighlightCode: (code: string, filename?: string, lang?: string) =>
-    call<{ ok: boolean; engine: string; language: string; html: string; lines: string[] }>(
+  bloodHighlightCode: async (code: string, filename?: string, lang?: string) => {
+    if (!isTauriRuntime()) {
+      const wasmRes = await callBloodWasm<{
+        ok: boolean;
+        engine: string;
+        language: string;
+        html: string;
+        lines: string[];
+      }>(
+        'highlight',
+        JSON.stringify({ code, filename: filename ?? '', lang: lang ?? '' }),
+      );
+      if (wasmRes?.ok) return wasmRes;
+      const escaped = code
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return {
+        ok: true,
+        engine: 'browser-fallback',
+        language: lang || 'text',
+        html: escaped,
+        lines: escaped.split('\n'),
+      };
+    }
+    return call<{ ok: boolean; engine: string; language: string; html: string; lines: string[] }>(
       'blood_highlight_code',
       { code, filename: filename ?? null, lang: lang ?? null },
-    ),
+    );
+  },
   bloodRenderSideBySideDiff: (patch: string, filename?: string) =>
     call<{
       ok: boolean;
@@ -781,17 +806,37 @@ export const api = {
         theirs_lines: string[];
       }>;
     }>('blood_parse_conflict_blocks', { text }),
-  bloodRenderMarkdown: (
+  bloodRenderMarkdown: async (
     content: string,
     ctx?: { owner?: string; repo?: string; branch?: string; filePath?: string },
-  ) =>
-    call<{ ok: boolean; engine: string; html: string }>('blood_render_markdown', {
+  ) => {
+    if (!isTauriRuntime()) {
+      const wasmRes = await callBloodWasm<{ ok: boolean; engine: string; html: string }>(
+        'render-markdown',
+        JSON.stringify({
+          content,
+          owner: ctx?.owner ?? '',
+          repo: ctx?.repo ?? '',
+          branch: ctx?.branch ?? 'HEAD',
+          file_path: ctx?.filePath ?? '',
+        }),
+      );
+      if (wasmRes?.ok) return wasmRes;
+      const escaped = content
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br />');
+      return { ok: true, engine: 'browser-fallback', html: `<p>${escaped}</p>` };
+    }
+    return call<{ ok: boolean; engine: string; html: string }>('blood_render_markdown', {
       content,
       owner: ctx?.owner ?? null,
       repo: ctx?.repo ?? null,
       branch: ctx?.branch ?? null,
       filePath: ctx?.filePath ?? null,
-    }),
+    });
+  },
   bloodTokenizeAnsiLog: (rawLog: string) =>
     call<{
       ok: boolean;
