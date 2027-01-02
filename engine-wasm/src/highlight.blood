@@ -1,0 +1,365 @@
+namespace githelm_wasm
+
+/// Input payload for Wasm `highlight`.
+@derive(std.Json, Eq, Show)
+pub struct WasmHighlightQuery {
+    pub code: str
+    pub filename: str = ""
+    pub lang: str = ""
+}
+
+/// Syntax-highlighted HTML output with per-line HTML slices.
+@derive(std.Json, Eq, Show)
+pub struct WasmHighlightResponse {
+    pub ok: bool
+    pub engine: str
+    pub language: str
+    pub html: str
+    pub lines: Vec<str>
+}
+
+/// Escapes HTML special characters to prevent XSS when emitting highlighted spans or Markdown HTML.
+pub fn escape_html_wasm(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 16)
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    (try out.to_str()).ok() ?? raw.clone()
+}
+
+/// Infers canonical syntax language ID from a filename extension (first-class `blood` support).
+pub fn infer_language_wasm(filename: str) -> str {
+    let norm = filename.replace("\\", "/")
+    let last_dot: Option<u64> = .None
+    for i in 0..norm.len() {
+        if norm.byte(i) == '.' {
+            last_dot = .Some(i)
+        } else if norm.byte(i) == '/' {
+            last_dot = .None
+        }
+    }
+    let .Some(dot) = last_dot else { return "text" }
+    let ext = std.text.ascii_lower_str(norm[(dot + 1)..norm.len()].clone())
+    match ext {
+        "blood" => "blood"
+        "rs" => "rust"
+        "ts" | "tsx" | "mts" | "cts" => "typescript"
+        "js" | "jsx" | "mjs" | "cjs" => "javascript"
+        "json" => "json"
+        "toml" => "toml"
+        "yml" | "yaml" => "yaml"
+        "py" => "python"
+        "go" => "go"
+        "cs" => "csharp"
+        "cpp" | "cc" | "cxx" | "hpp" | "c" | "h" => "c"
+        "css" | "scss" => "css"
+        "html" | "htm" | "xml" | "svg" => "xml"
+        "sh" | "bash" | "zsh" => "bash"
+        "ps1" | "psm1" => "powershell"
+        "sql" => "sql"
+        "md" | "markdown" => "markdown"
+        _ => "text"
+    }
+}
+
+priv fn normalize_lang_hint(lang: str, filename: str) -> str {
+    let lo = std.text.ascii_lower_str(lang.trim())
+    let stripped = if lo.starts_with("language-") {
+        lo[9..lo.len()].clone()
+    } else {
+        lo
+    }
+    if stripped.is_empty() {
+        return infer_language_wasm(filename)
+    }
+    match stripped {
+        "blood" => "blood"
+        "rs" | "rust" => "rust"
+        "ts" | "tsx" | "typescript" => "typescript"
+        "js" | "jsx" | "javascript" => "javascript"
+        "py" | "python" => "python"
+        "go" | "golang" => "go"
+        "json" => "json"
+        "yml" | "yaml" => "yaml"
+        "toml" | "ini" => "toml"
+        "sh" | "bash" | "shell" | "zsh" => "bash"
+        "ps1" | "pwsh" | "powershell" => "powershell"
+        "sql" => "sql"
+        "html" | "xml" | "svg" => "xml"
+        "css" | "scss" => "css"
+        "c" | "cpp" | "c++" => "c"
+        "cs" | "csharp" => "csharp"
+        "md" | "markdown" => "markdown"
+        _ => stripped
+    }
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_digit_wasm(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    is_digit_wasm(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_keyword_for_lang(word: str, lang: str) -> bool {
+    match lang {
+        "blood" => match word {
+            "namespace" | "pub" | "priv" | "fn" | "struct" | "enum" | "trait" | "impl"
+            | "service" | "layer" | "needs" | "fails" | "provide" | "linear" | "view"
+            | "mut" | "move" | "loop" | "continue" | "match" | "if" | "else" | "for"
+            | "in" | "while" | "return" | "break" | "try" | "catch" | "fail" | "defer"
+            | "errdefer" | "let" | "const" | "type" | "where" | "requires" | "ensures"
+            | "assert" | "test" | "is" | "extern" | "shareable" => true
+            _ => false
+        }
+        "rust" => match word {
+            "pub" | "fn" | "struct" | "enum" | "trait" | "impl" | "mod" | "use" | "crate"
+            | "super" | "self" | "Self" | "let" | "mut" | "const" | "static" | "type"
+            | "where" | "async" | "await" | "move" | "ref" | "match" | "if" | "else"
+            | "for" | "in" | "while" | "loop" | "return" | "break" | "continue" | "as"
+            | "unsafe" | "extern" | "dyn" => true
+            _ => false
+        }
+        "typescript" | "javascript" => match word {
+            "import" | "export" | "default" | "from" | "function" | "const" | "let" | "var"
+            | "return" | "if" | "else" | "for" | "while" | "switch" | "case" | "break"
+            | "continue" | "try" | "catch" | "finally" | "throw" | "async" | "await"
+            | "class" | "extends" | "implements" | "interface" | "type" | "enum" | "new"
+            | "typeof" | "instanceof" | "in" | "of" | "as" | "readonly" | "public"
+            | "private" | "protected" => true
+            _ => false
+        }
+        "python" => match word {
+            "def" | "class" | "import" | "from" | "as" | "return" | "if" | "elif" | "else"
+            | "for" | "in" | "while" | "try" | "except" | "finally" | "raise" | "with"
+            | "async" | "await" | "yield" | "lambda" | "pass" | "break" | "continue"
+            | "and" | "or" | "not" | "is" => true
+            _ => false
+        }
+        "go" => match word {
+            "package" | "import" | "func" | "type" | "struct" | "interface" | "map" | "chan"
+            | "go" | "defer" | "return" | "if" | "else" | "for" | "range" | "switch"
+            | "case" | "default" | "break" | "continue" | "select" | "var" | "const" => true
+            _ => false
+        }
+        "bash" | "powershell" => match word {
+            "if" | "then" | "else" | "elif" | "fi" | "for" | "in" | "do" | "done" | "while"
+            | "case" | "esac" | "function" | "return" | "exit" | "export" | "local"
+            | "foreach" | "param" | "try" | "catch" | "finally" => true
+            _ => false
+        }
+        "sql" => match std.text.ascii_lower_str(word) {
+            "select" | "from" | "where" | "insert" | "into" | "values" | "update" | "set"
+            | "delete" | "create" | "table" | "index" | "drop" | "alter" | "join" | "left"
+            | "inner" | "on" | "group" | "order" | "by" | "limit" | "and" | "or" | "not"
+            | "as" | "primary" | "key" | "null" => true
+            _ => false
+        }
+        _ => match word {
+            "if" | "else" | "for" | "while" | "return" | "struct" | "class" | "enum"
+            | "const" | "static" | "void" | "public" | "private" | "namespace" | "using" => true
+            _ => false
+        }
+    }
+}
+
+priv fn is_type_for_lang(word: str, lang: str) -> bool {
+    match lang {
+        "blood" => match word {
+            "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64"
+            | "bool" | "str" | "Vec" | "Option" | "Result" | "Map" | "Set" | "Box"
+            | "Shared" | "Mutex" | "Ordering" | "Bytes" | "Self" => true
+            _ => false
+        }
+        "rust" => match word {
+            "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize"
+            | "f32" | "f64" | "bool" | "char" | "str" | "String" | "Vec" | "Option"
+            | "Result" | "Box" | "Arc" | "Mutex" | "HashMap" | "HashSet" => true
+            _ => false
+        }
+        "typescript" | "javascript" => match word {
+            "string" | "number" | "boolean" | "void" | "unknown" | "never" | "any"
+            | "Promise" | "Record" | "Array" | "Map" | "Set" => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+priv fn is_literal_word(word: str) -> bool {
+    match word {
+        "true" | "false" | "null" | "undefined" | "None" | "Some" | "Ok" | "Err" | "True" | "False" | "nil" => true
+        _ => false
+    }
+}
+
+priv fn hash_starts_comment(lang: str) -> bool {
+    lang == "python" || lang == "yaml" || lang == "toml" || lang == "bash" || lang == "powershell"
+}
+
+priv fn highlight_line_html(line: str, lang: str) -> str {
+    if lang == "text" || line.is_empty() {
+        return escape_html_wasm(line)
+    }
+
+    let out = std.bytes.Bytes.with_capacity(line.len() * 2 + 16)
+    let i: u64 = 0
+    let n = line.len()
+
+    while i < n {
+        let b = line.byte(i)
+
+        if b == '/' && i + 1 < n && line.byte(i + 1) == '/' && lang != "python" && lang != "yaml" {
+            let rest = escape_html_wasm(line[i..n].clone())
+            out.push_str("<span class=\"hljs-comment\">$rest</span>")
+            break
+        }
+        if b == '#' && hash_starts_comment(lang) {
+            let rest = escape_html_wasm(line[i..n].clone())
+            out.push_str("<span class=\"hljs-comment\">$rest</span>")
+            break
+        }
+        if b == '-' && i + 1 < n && line.byte(i + 1) == '-' && lang == "sql" {
+            let rest = escape_html_wasm(line[i..n].clone())
+            out.push_str("<span class=\"hljs-comment\">$rest</span>")
+            break
+        }
+
+        if b == '@' && i + 1 < n && is_ident_start(line.byte(i + 1)) {
+            let j = i + 1
+            while j < n && is_ident_cont(line.byte(j)) {
+                j += 1
+            }
+            let tok = escape_html_wasm(line[i..j].clone())
+            out.push_str("<span class=\"hljs-meta\">$tok</span>")
+            i = j
+            continue
+        }
+
+        if b == '"' || b == '\'' || b == '`' {
+            let quote = b
+            let j = i + 1
+            while j < n {
+                let c = line.byte(j)
+                if c == '\\' && j + 1 < n {
+                    j += 2
+                    continue
+                }
+                j += 1
+                if c == quote {
+                    break
+                }
+            }
+            let tok = escape_html_wasm(line[i..j].clone())
+            let cls = if lang == "json" && j < n && line[j..n].trim().starts_with(":") {
+                "hljs-attr"
+            } else {
+                "hljs-string"
+            }
+            out.push_str("<span class=\"$cls\">$tok</span>")
+            i = j
+            continue
+        }
+
+        if is_digit_wasm(b) && (i == 0 || !is_ident_cont(line.byte(i - 1))) {
+            let j = i + 1
+            if b == '0' && j < n && (line.byte(j) == 'x' || line.byte(j) == 'X') {
+                j += 1
+                while j < n && (is_hex_digit(line.byte(j)) || line.byte(j) == '_') {
+                    j += 1
+                }
+            } else {
+                while j < n && (is_digit_wasm(line.byte(j)) || line.byte(j) == '_' || line.byte(j) == '.') {
+                    j += 1
+                }
+            }
+            let tok = escape_html_wasm(line[i..j].clone())
+            out.push_str("<span class=\"hljs-number\">$tok</span>")
+            i = j
+            continue
+        }
+
+        if is_ident_start(b) {
+            let j = i + 1
+            while j < n && is_ident_cont(line.byte(j)) {
+                j += 1
+            }
+            let word = line[i..j].clone()
+            let esc = escape_html_wasm(word)
+            if is_keyword_for_lang(word, lang) {
+                out.push_str("<span class=\"hljs-keyword\">$esc</span>")
+            } else if is_type_for_lang(word, lang) {
+                out.push_str("<span class=\"hljs-type\">$esc</span>")
+            } else if is_literal_word(word) {
+                out.push_str("<span class=\"hljs-literal\">$esc</span>")
+            } else if j < n && line.byte(j) == '(' {
+                out.push_str("<span class=\"hljs-title function_\">$esc</span>")
+            } else if (lang == "yaml" || lang == "toml") && j < n && (line.byte(j) == ':' || line[j..n].trim().starts_with("=")) {
+                out.push_str("<span class=\"hljs-attr\">$esc</span>")
+            } else {
+                out.push_str(esc)
+            }
+            i = j
+            continue
+        }
+
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+
+    (try out.to_str()).ok() ?? escape_html_wasm(line)
+}
+
+/// Highlights source code into safe HTML with `.hljs-*` spans and per-line HTML slices.
+pub fn wasm_highlight_code(req: WasmHighlightQuery) -> WasmHighlightResponse {
+    let lang = normalize_lang_hint(req.lang, req.filename)
+    let lines: Vec<str> = []
+    for line in req.code.lines() {
+        lines.push(highlight_line_html(line, lang))
+    }
+    if req.code.is_empty() {
+        lines.push("")
+    }
+    let html = std.text.join(lines, "\n")
+    WasmHighlightResponse {
+        ok: true,
+        engine: WASM_ENGINE_VERSION,
+        language: lang,
+        html,
+        lines,
+    }
+}

@@ -313,8 +313,24 @@ pub fn handle_wasm_command(cmd: str, payload: str) -> str fails { std.json.Bad }
         "health" => std.json.encode(WasmHealth {
             ok: true,
             engine: WASM_ENGINE_VERSION,
-            capabilities: ["search", "gitit-validate", "gitit-upsert", "base64-encode", "base64-decode"],
+            capabilities: [
+                "search",
+                "gitit-validate",
+                "gitit-upsert",
+                "base64-encode",
+                "base64-decode",
+                "highlight",
+                "render-markdown",
+            ],
         })
+        "highlight" => {
+            let req = std.json.decode<WasmHighlightQuery>(payload)?
+            std.json.encode(wasm_highlight_code(req))
+        }
+        "render-markdown" => {
+            let req = std.json.decode<WasmRenderMarkdownQuery>(payload)?
+            std.json.encode(wasm_render_markdown(req))
+        }
         "search" => {
             let req = std.json.decode<WasmSearchQuery>(payload)?
             std.json.encode(wasm_search(req))
@@ -409,4 +425,25 @@ test "wasm core search, slug validation, gitit upsert and base64 roundtrip" {
 
     let enc = handle_wasm_command("base64-encode", "GitHelm 🚀")?
     assert enc.contains("\"ok\":true")
+
+    let hl = wasm_highlight_code(WasmHighlightQuery {
+        code: "pub fn main() -> u8 { 0 }",
+        filename: "main.blood",
+    })
+    assert hl.ok
+    assert hl.language == "blood"
+    assert hl.html.contains("hljs-keyword")
+
+    let md = wasm_render_markdown(WasmRenderMarkdownQuery {
+        content: "# Quick Start\n\n[safe](LICENSE) [bad](javascript:alert(1))\n\n```blood\npub fn hi() {}\n```",
+        owner: "sean",
+        repo: "GitHelm",
+        branch: "main",
+        file_path: "README.md",
+    })
+    assert md.ok
+    assert md.html.contains("id=\"quick-start\"")
+    assert md.html.contains("https://github.com/sean/GitHelm/blob/main/LICENSE")
+    assert !md.html.contains("javascript:")
+    assert md.html.contains("language-blood")
 }

@@ -1,0 +1,457 @@
+namespace githelm_wasm
+
+/// Input payload for Wasm `render-markdown`.
+@derive(std.Json, Eq, Show)
+pub struct WasmRenderMarkdownQuery {
+    pub content: str
+    pub owner: str = ""
+    pub repo: str = ""
+    pub branch: str = "HEAD"
+    pub file_path: str = ""
+}
+
+/// Sanitized GFM HTML output from Wasm `render-markdown`.
+@derive(std.Json, Eq, Show)
+pub struct WasmRenderMarkdownResponse {
+    pub ok: bool
+    pub engine: str
+    pub html: str
+}
+
+/// Slugifies a Markdown heading into a URL-safe anchor ID.
+pub fn slugify_heading_wasm(text: str) -> str {
+    let lo = std.text.ascii_lower_str(text.trim())
+    let out = std.bytes.Bytes.with_capacity(lo.len())
+    let prev_dash = false
+    for i in 0..lo.len() {
+        let b = lo.byte(i)
+        let is_alnum = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if is_alnum {
+            out.push_byte(b)
+            prev_dash = false
+        } else if b == ' ' || b == '-' {
+            if !prev_dash && !out.is_empty() {
+                out.push_byte('-')
+                prev_dash = true
+            }
+        }
+    }
+    let res = (try out.to_str()).ok() ?? ""
+    if res.ends_with("-") {
+        res[0..(res.len() - 1)].clone()
+    } else {
+        res
+    }
+}
+
+priv fn normalize_repo_rel_path(relative_url: str, current_file_path: str) -> str {
+    let clean = if (try relative_url.find("#")).ok() is .Some(h) {
+        relative_url[0..h].clone()
+    } else {
+        relative_url.clone()
+    }
+    let no_q = if (try clean.find("?")).ok() is .Some(q) {
+        clean[0..q].clone()
+    } else {
+        clean
+    }
+    let is_root_rel = no_q.starts_with("/")
+    let stack: Vec<str> = []
+    if !is_root_rel && current_file_path.contains("/") {
+        let base_parts = current_file_path.split("/")
+        for i in 0..(base_parts.len() - 1) {
+            let p = base_parts[i].clone()
+            if !p.is_empty() {
+                stack.push(p)
+            }
+        }
+    }
+    for part in no_q.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            let _ = (try stack.pop()).ok()
+        } else {
+            stack.push(part.clone())
+        }
+    }
+    std.text.join(stack, "/")
+}
+
+priv fn is_safe_url(url: str) -> bool {
+    let lo = std.text.ascii_lower_str(url.trim())
+    !lo.starts_with("javascript:") && !lo.starts_with("vbscript:")
+}
+
+/// Repository context for resolving relative Markdown links and image paths.
+@derive(Eq, Show)
+pub struct WasmMarkdownRepoCtx {
+    pub owner: str
+    pub repo: str
+    pub branch: str
+    pub file_path: str
+}
+
+/// Resolves relative Markdown links and image URLs against GitHub repo context.
+pub fn resolve_repo_markdown_url_wasm(
+    raw_url: str,
+    kind: str,
+    ctx: WasmMarkdownRepoCtx,
+) -> str {
+    let t = raw_url.trim()
+    if t.is_empty() || !is_safe_url(t) {
+        return ""
+    }
+    let lo = std.text.ascii_lower_str(t)
+    if t.starts_with("#")
+        || lo.starts_with("http://")
+        || lo.starts_with("https://")
+        || lo.starts_with("mailto:")
+        || lo.starts_with("data:")
+        || lo.starts_with("githelm:")
+    {
+        return t
+    }
+    if t.starts_with("//") {
+        return "https:$t"
+    }
+    if ctx.owner.trim().is_empty() || ctx.repo.trim().is_empty() {
+        return t
+    }
+    let br = if ctx.branch.trim().is_empty() { "HEAD" } else { ctx.branch.trim() }
+    let resolved = normalize_repo_rel_path(t, ctx.file_path)
+    if kind == "image" {
+        "https://raw.githubusercontent.com/${ctx.owner}/${ctx.repo}/$br/$resolved"
+    } else {
+        "https://github.com/${ctx.owner}/${ctx.repo}/blob/$br/$resolved"
+    }
+}
+
+priv fn render_inline_md(raw: str, ctx: WasmMarkdownRepoCtx) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() * 2 + 16)
+    let i: u64 = 0
+    let n = raw.len()
+
+    while i < n {
+        let b = raw.byte(i)
+
+        if b == '`' {
+            let tail = raw[(i + 1)..n].clone()
+            if (try tail.find("`")).ok() is .Some(end_rel) {
+                let code = escape_html_wasm(tail[0..end_rel].clone())
+                out.push_str("<code>$code</code>")
+                i = i + 1 + end_rel + 1
+                continue
+            }
+        }
+
+        if b == '!' && i + 1 < n && raw.byte(i + 1) == '[' {
+            let after = raw[(i + 2)..n].clone()
+            if (try after.find("](")).ok() is .Some(mid) {
+                let url_rest = after[(mid + 2)..after.len()].clone()
+                if (try url_rest.find(")")).ok() is .Some(close) {
+                    let alt = escape_html_wasm(after[0..mid].clone())
+                    let raw_src = url_rest[0..close].clone()
+                    let src = escape_html_wasm(resolve_repo_markdown_url_wasm(
+                        raw_src, "image", ctx,
+                    ))
+                    if !src.is_empty() {
+                        out.push_str("<img src=\"$src\" alt=\"$alt\" loading=\"lazy\" />")
+                    }
+                    i = i + 2 + mid + 2 + close + 1
+                    continue
+                }
+            }
+        }
+
+        if b == '[' {
+            let after = raw[(i + 1)..n].clone()
+            if (try after.find("](")).ok() is .Some(mid) {
+                let url_rest = after[(mid + 2)..after.len()].clone()
+                if (try url_rest.find(")")).ok() is .Some(close) {
+                    let label = render_inline_md(after[0..mid].clone(), ctx)
+                    let raw_href = url_rest[0..close].clone()
+                    let href = escape_html_wasm(resolve_repo_markdown_url_wasm(
+                        raw_href, "link", ctx,
+                    ))
+                    if !href.is_empty() {
+                        out.push_str("<a href=\"$href\">$label</a>")
+                    } else {
+                        out.push_str(label)
+                    }
+                    i = i + 1 + mid + 2 + close + 1
+                    continue
+                }
+            }
+        }
+
+        if b == '*' && i + 1 < n && raw.byte(i + 1) == '*' {
+            let tail = raw[(i + 2)..n].clone()
+            if (try tail.find("**")).ok() is .Some(end_rel) {
+                let inner = render_inline_md(tail[0..end_rel].clone(), ctx)
+                out.push_str("<strong>$inner</strong>")
+                i = i + 2 + end_rel + 2
+                continue
+            }
+        }
+
+        if b == '~' && i + 1 < n && raw.byte(i + 1) == '~' {
+            let tail = raw[(i + 2)..n].clone()
+            if (try tail.find("~~")).ok() is .Some(end_rel) {
+                let inner = render_inline_md(tail[0..end_rel].clone(), ctx)
+                out.push_str("<del>$inner</del>")
+                i = i + 2 + end_rel + 2
+                continue
+            }
+        }
+
+        if b == '*' {
+            let tail = raw[(i + 1)..n].clone()
+            if (try tail.find("*")).ok() is .Some(end_rel) {
+                if end_rel > 0 {
+                    let inner = render_inline_md(tail[0..end_rel].clone(), ctx)
+                    out.push_str("<em>$inner</em>")
+                    i = i + 1 + end_rel + 1
+                    continue
+                }
+            }
+        }
+
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+
+    (try out.to_str()).ok() ?? escape_html_wasm(raw)
+}
+
+priv fn is_table_separator(line: str) -> bool {
+    let t = line.trim()
+    if !t.contains("-") || !t.contains("|") {
+        return false
+    }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let ok = b == '|' || b == '-' || b == ':' || b == ' ' || b == '\t'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn split_table_cells(line: str) -> Vec<str> {
+    let t = line.trim()
+    let trimmed = if t.starts_with("|") { t[1..t.len()].clone() } else { t }
+    let no_end = if trimmed.ends_with("|") && !trimmed.is_empty() {
+        trimmed[0..(trimmed.len() - 1)].clone()
+    } else {
+        trimmed
+    }
+    let out: Vec<str> = []
+    for cell in no_end.split("|") {
+        out.push(cell.trim())
+    }
+    out
+}
+
+priv fn is_ordered_list_item(t: str) -> Option<str> {
+    let i: u64 = 0
+    while i < t.len() && is_digit_wasm(t.byte(i)) {
+        i += 1
+    }
+    if i > 0 && i + 1 < t.len() && t.byte(i) == '.' && t.byte(i + 1) == ' ' {
+        .Some(t[(i + 2)..t.len()].clone())
+    } else {
+        .None
+    }
+}
+
+/// Compiles GFM Markdown into XSS-safe HTML with Blood syntax-highlighted code blocks.
+pub fn wasm_render_markdown(req: WasmRenderMarkdownQuery) -> WasmRenderMarkdownResponse {
+    let ctx = WasmMarkdownRepoCtx {
+        owner: req.owner.clone(),
+        repo: req.repo.clone(),
+        branch: req.branch.clone(),
+        file_path: req.file_path.clone(),
+    }
+    let lines = req.content.lines()
+    let blocks: Vec<str> = []
+    let i: u64 = 0
+    let n = lines.len()
+
+    while i < n {
+        let raw = lines[i].clone()
+        let t = raw.trim()
+
+        if t.is_empty() {
+            i += 1
+            continue
+        }
+
+        if t.starts_with("```") {
+            let lang_hint = t[3..t.len()].trim()
+            i += 1
+            let code_lines: Vec<str> = []
+            while i < n && !lines[i].trim().starts_with("```") {
+                code_lines.push(lines[i].clone())
+                i += 1
+            }
+            if i < n {
+                i += 1
+            }
+            let code_body = std.text.join(code_lines, "\n")
+            let hl = wasm_highlight_code(WasmHighlightQuery {
+                code: code_body,
+                filename: "",
+                lang: lang_hint.clone(),
+            })
+            let cls = if hl.language == "text" {
+                "hljs"
+            } else {
+                "hljs language-${hl.language}"
+            }
+            blocks.push("<pre><code class=\"$cls\">${hl.html}</code></pre>")
+            continue
+        }
+
+        if t.starts_with("#") {
+            let level: u64 = 0
+            while level < t.len() && level < 6 && t.byte(level) == '#' {
+                level += 1
+            }
+            if level > 0 && level < t.len() && t.byte(level) == ' ' {
+                let heading_raw = t[(level + 1)..t.len()].trim()
+                let slug = slugify_heading_wasm(heading_raw)
+                let inner = render_inline_md(heading_raw, ctx)
+                blocks.push("<h$level id=\"$slug\">$inner</h$level>")
+                i += 1
+                continue
+            }
+        }
+
+        if t == "---" || t == "***" || t == "___" {
+            blocks.push("<hr />")
+            i += 1
+            continue
+        }
+
+        if t.starts_with(">") {
+            let q_lines: Vec<str> = []
+            while i < n && lines[i].trim().starts_with(">") {
+                let ql = lines[i].trim()
+                let body = if ql.starts_with("> ") { ql[2..ql.len()].clone() } else { ql[1..ql.len()].clone() }
+                q_lines.push(render_inline_md(body, ctx))
+                i += 1
+            }
+            let q_html = std.text.join(q_lines, "<br />")
+            blocks.push("<blockquote><p>$q_html</p></blockquote>")
+            continue
+        }
+
+        if t.contains("|") && i + 1 < n && is_table_separator(lines[i + 1].clone()) {
+            let headers = split_table_cells(t)
+            let th_parts: Vec<str> = []
+            for h in headers {
+                let inner = render_inline_md(h, ctx)
+                th_parts.push("<th>$inner</th>")
+            }
+            let thead = "<thead><tr>${std.text.join(th_parts, "")}</tr></thead>"
+            i += 2
+            let body_rows: Vec<str> = []
+            while i < n && lines[i].trim().contains("|") && !lines[i].trim().is_empty() {
+                let cells = split_table_cells(lines[i].clone())
+                let td_parts: Vec<str> = []
+                for c in cells {
+                    let inner = render_inline_md(c, ctx)
+                    td_parts.push("<td>$inner</td>")
+                }
+                body_rows.push("<tr>${std.text.join(td_parts, "")}</tr>")
+                i += 1
+            }
+            let tbody = "<tbody>${std.text.join(body_rows, "")}</tbody>"
+            blocks.push("<table>$thead$tbody</table>")
+            continue
+        }
+
+        if t.starts_with("- ") || t.starts_with("* ") {
+            let items: Vec<str> = []
+            while i < n {
+                let lt = lines[i].trim()
+                if lt.starts_with("- ") || lt.starts_with("* ") {
+                    let item_body = lt[2..lt.len()].clone()
+                    if item_body.starts_with("[x] ") || item_body.starts_with("[X] ") {
+                        let rest = render_inline_md(item_body[4..item_body.len()].clone(), ctx)
+                        items.push("<li class=\"task-list-item\"><input type=\"checkbox\" disabled checked /> $rest</li>")
+                    } else if item_body.starts_with("[ ] ") {
+                        let rest = render_inline_md(item_body[4..item_body.len()].clone(), ctx)
+                        items.push("<li class=\"task-list-item\"><input type=\"checkbox\" disabled /> $rest</li>")
+                    } else {
+                        let rest = render_inline_md(item_body, ctx)
+                        items.push("<li>$rest</li>")
+                    }
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            blocks.push("<ul>${std.text.join(items, "")}</ul>")
+            continue
+        }
+
+        if is_ordered_list_item(t) is .Some(_) {
+            let items: Vec<str> = []
+            while i < n {
+                if is_ordered_list_item(lines[i].trim()) is .Some(item_body) {
+                    let rest = render_inline_md(item_body, ctx)
+                    items.push("<li>$rest</li>")
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            blocks.push("<ol>${std.text.join(items, "")}</ol>")
+            continue
+        }
+
+        let para_lines: Vec<str> = []
+        while i < n {
+            let pt = lines[i].trim()
+            if pt.is_empty()
+                || pt.starts_with("```")
+                || pt.starts_with("#")
+                || pt.starts_with(">")
+                || pt.starts_with("- ")
+                || pt.starts_with("* ")
+                || pt == "---"
+                || pt == "***"
+                || (is_ordered_list_item(pt) is .Some(_))
+            {
+                break
+            }
+            para_lines.push(render_inline_md(pt, ctx))
+            i += 1
+        }
+        if !para_lines.is_empty() {
+            blocks.push("<p>${std.text.join(para_lines, " ")}</p>")
+        } else {
+            i += 1
+        }
+    }
+
+    WasmRenderMarkdownResponse {
+        ok: true,
+        engine: WASM_ENGINE_VERSION,
+        html: std.text.join(blocks, "\n"),
+    }
+}
