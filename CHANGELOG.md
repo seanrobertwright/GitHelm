@@ -2,6 +2,15 @@
 
 All notable changes to **GitHelm** are documented in this file.
 
+## [0.6.0] — 2027-01-02
+
+### Added — Wave 12: Slim-Down, Live Watcher, MCP v2, Org/Projects v2 & Interactive TUI v2
+- **Deep Rust & JS Slim-Down (#38, #39):** Stripped `reqwest`, `chrono`, and runtime `base64` from `src-tauri/Cargo.toml` (routing 100% of HTTP & base64 through Blood), ported Blood's 15-language syntax highlighter and XSS-safe GFM Markdown compiler into `githelm_core.wasm`, and removed `highlight.js`, `react-markdown`, `rehype-raw`, `rehype-sanitize`, and `remark-gfm` (`-196` npm packages).
+- **Blood Live File Watcher (`pkg/watch`) & Scope-Aware `#symbol` Extractor (#40):** Added `githelm-engine watch` using native OS filesystem watching (`ReadDirectoryChangesW` / `inotify` / `FSEvents`) to emit `githelm://workspace-changed` and live-refresh Local Workshop automatically, plus container-aware `Container::symbol` extraction across `impl`/`class`/`trait`/`service`/`layer`, Go receivers, and arrow functions.
+- **1-Click MCP Agent Registration & Extended GitHub MCP Tools (#41):** Extended `githelm-engine mcp` with `githelm_pr_diff`, `githelm_pr_review`, and `githelm_create_issue` backed by Blood HTTPS, and added 1-click registration into Claude Code, OpenAI Codex, and Google Antigravity in Settings.
+- **Org Command View & GitHub Projects v2 GraphQL Boards (#42):** Added a dedicated **Orgs & Projects** room (`G O`) with live Projects v2 GraphQL Kanban columns, cross-repo organization dashboard, and a visual Team Review-Load Matrix.
+- **Interactive TUI v2 (`pkg/terminal`, #43):** Upgraded `githelm-engine tui` with raw-mode keyboard navigation (`1-5`, `j/k` or arrows, `Enter`, `r`, `q`/`Ctrl+C`), interactive hunk staging (`s`/`u` via `git apply --cached`), and live GitHub Actions CI job log tailing (`--ci-repo owner/repo`).
+
 ## [0.5.0] — 2027-01-01
 
 ### Added — Total Blood Migration (Phases 1–6)

@@ -343,7 +343,7 @@ export function SettingsView({
                 {updateStatusMsg ||
                   (updateInfo?.update_available
                     ? `GitHelm v${updateInfo.latest_version} is available (installed: v${updateInfo.current_version})`
-                    : `GitHelm v${updateInfo?.current_version || '0.3.0'}`)}
+                    : `GitHelm v${updateInfo?.current_version || '0.6.0'}`)}
               </span>
             </div>
 
