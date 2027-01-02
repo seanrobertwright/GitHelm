@@ -581,6 +581,12 @@ test "phase 6 mcp stdio server, zero-C tui frame, and deduplicated notification 
         assert list_resp.contains("githelm_workspace_status")
         assert list_resp.contains("githelm_symbol_search")
         assert list_resp.contains("githelm_ci_excerpt")
+        assert list_resp.contains("githelm_pr_diff")
+        assert list_resp.contains("githelm_pr_review")
+        assert list_resp.contains("githelm_create_issue")
+
+        let bad_issue = handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"githelm_create_issue\",\"arguments\":{\"owner\":\"\",\"repo\":\"\",\"title\":\"\"}}}") ?? ""
+        assert bad_issue.contains("\"isError\":true")
 
         let call_resp = handle_mcp_message_blood("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"githelm_ci_excerpt\",\"arguments\":{\"raw_log\":\"ok\\nerror: boom\\n\",\"max_bytes\":4096,\"max_lines\":10}}}") ?? ""
         assert call_resp.contains("error: boom")

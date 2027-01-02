@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowUpCircle, Bookmark, CheckCircle2, ChevronDown, ChevronRight, Download, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
+import { ArrowUpCircle, Bookmark, CheckCircle2, ChevronDown, ChevronRight, Cpu, Download, ExternalLink, FolderSearch, KeyRound, Save, Sparkles, XCircle } from 'lucide-react';
 import { api, isTauriRuntime, openExternalUrl } from '../../lib/api';
-import type { AiProviderStatus, AppSettings, UpdateCheckResult, UpdateProgressEvent } from '../../types';
+import type { AiProviderStatus, AppSettings, McpAgentStatus, UpdateCheckResult, UpdateProgressEvent } from '../../types';
 import { MarkdownView } from '../common/MarkdownView';
 
 interface SettingsViewProps {
@@ -30,6 +30,27 @@ export function SettingsView({
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
+  const [mcpAgents, setMcpAgents] = useState<McpAgentStatus[]>([]);
+  const [mcpBusyId, setMcpBusyId] = useState<string | null>(null);
+  const [mcpNotice, setMcpNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.getMcpAgentStatus().then(setMcpAgents).catch(() => {});
+  }, []);
+
+  const handleRegisterMcp = async (target: string) => {
+    setMcpBusyId(target);
+    setMcpNotice(null);
+    try {
+      const updated = await api.registerMcpAgent(target);
+      setMcpAgents((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setMcpNotice(`Registered githelm-engine MCP in ${updated.label} (${updated.config_path})`);
+    } catch (err) {
+      setMcpNotice(String(err));
+    } finally {
+      setMcpBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -160,6 +181,64 @@ export function SettingsView({
             />
           </div>
         </div>
+      </section>
+
+      {/* Native Blood MCP Server & 1-Click Agent Registration */}
+      <section className="rounded-xl border border-[var(--gh-border)] bg-[var(--gh-surface)] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--gh-text)]">
+              <Cpu className="h-4 w-4 text-[var(--gh-accent)]" />
+              <span>Native Blood MCP Server (`githelm-engine mcp`)</span>
+            </h2>
+            <p className="mt-0.5 text-[var(--gh-muted)]">
+              1-click register GitHelm&apos;s 8 native MCP tools (workspace status, #symbol search, code grep, CI log excerpt, Git-It bookmarks, PR diff, PR review, and create issue) into your coding agents.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+          {mcpAgents.map((agent) => (
+            <div
+              key={agent.id}
+              className={`flex flex-col justify-between gap-2 rounded-lg border p-3 ${
+                agent.registered
+                  ? 'border-emerald-500/40 bg-emerald-500/5'
+                  : 'border-[var(--gh-border)] bg-[var(--gh-panel)]'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--gh-text)]">{agent.label}</span>
+                  {agent.registered ? (
+                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      Registered
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-[var(--gh-canvas)] px-2 py-0.5 text-[10px] text-[var(--gh-subtle)]">
+                      Not configured
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 truncate font-mono text-[10px] text-[var(--gh-subtle)]" title={agent.config_path}>
+                  {agent.config_path}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={mcpBusyId === agent.id || !isTauriRuntime()}
+                onClick={() => handleRegisterMcp(agent.id)}
+                className="w-full rounded border border-[var(--gh-border)] bg-[var(--gh-canvas)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--gh-text)] hover:border-[var(--gh-accent-border)] disabled:opacity-50"
+              >
+                {mcpBusyId === agent.id
+                  ? 'Registering…'
+                  : agent.registered
+                    ? 'Update Registration'
+                    : `Register in ${agent.label}`}
+              </button>
+            </div>
+          ))}
+        </div>
+        {mcpNotice && <div className="text-[11px] text-emerald-300">{mcpNotice}</div>}
       </section>
 
       {/* Local Workspace Folders */}

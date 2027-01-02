@@ -442,6 +442,8 @@ pub fn run() {
             commands::auth::update_settings,
             commands::auth::get_widget_layout,
             commands::auth::save_widget_layout,
+            commands::auth::get_mcp_agent_status,
+            commands::auth::register_mcp_agent,
             commands::repos::get_my_repos,
             commands::repos::search_github_repos,
             commands::repos::get_trending_repos,
