@@ -2,6 +2,7 @@ export type GlobalRoom =
   | 'home'
   | 'inbox'
   | 'repos'
+  | 'org'
   | 'local'
   | 'git-it'
   | 'prs'
@@ -622,6 +623,63 @@ export interface LocalSymbolSearchResponse {
   files_scanned: number;
   symbols: LocalSymbolHit[];
   elapsed_ms: number;
+}
+
+export interface OrgSummary {
+  login: string;
+  avatar_url: string;
+  description: string;
+  html_url: string;
+}
+
+export interface ProjectV2Summary {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  closed: boolean;
+  short_description: string;
+  total_items: number;
+  owner_login: string;
+  owner_kind: 'user' | 'org' | string;
+}
+
+export interface ProjectV2Item {
+  id: string;
+  title: string;
+  status: string;
+  kind: 'ISSUE' | 'PULL_REQUEST' | 'DRAFT_ISSUE' | string;
+  number: number | null;
+  url: string;
+  repo_full_name: string;
+  assignees: string[];
+  updated_at: string;
+}
+
+export interface ProjectV2Board {
+  project: ProjectV2Summary;
+  status_columns: string[];
+  items: ProjectV2Item[];
+}
+
+export interface TeamReviewLoadEntry {
+  reviewer: string;
+  avatar_url: string;
+  pending_count: number;
+  prs: IssueItem[];
+}
+
+export interface MyOrgsAndProjectsBundle {
+  orgs: OrgSummary[];
+  viewer_projects: ProjectV2Summary[];
+}
+
+export interface OrgCommandBundle {
+  org_login: string;
+  repos: RepoSummary[];
+  open_prs: IssueItem[];
+  review_load: TeamReviewLoadEntry[];
+  projects: ProjectV2Summary[];
 }
 
 export interface LocalDiffHunk {

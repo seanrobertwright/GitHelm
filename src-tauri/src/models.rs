@@ -822,3 +822,67 @@ pub struct LocalSymbolSearchResponse {
     #[serde(default)]
     pub elapsed_ms: f64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgSummary {
+    pub login: String,
+    pub avatar_url: String,
+    pub description: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectV2Summary {
+    pub id: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub closed: bool,
+    pub short_description: String,
+    pub total_items: u64,
+    pub owner_login: String,
+    pub owner_kind: String, // "user" | "org"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectV2Item {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub kind: String, // "ISSUE" | "PULL_REQUEST" | "DRAFT_ISSUE"
+    pub number: Option<u64>,
+    pub url: String,
+    pub repo_full_name: String,
+    pub assignees: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectV2Board {
+    pub project: ProjectV2Summary,
+    pub status_columns: Vec<String>,
+    pub items: Vec<ProjectV2Item>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamReviewLoadEntry {
+    pub reviewer: String,
+    pub avatar_url: String,
+    pub pending_count: u64,
+    pub prs: Vec<IssueItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyOrgsAndProjectsBundle {
+    pub orgs: Vec<OrgSummary>,
+    pub viewer_projects: Vec<ProjectV2Summary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgCommandBundle {
+    pub org_login: String,
+    pub repos: Vec<RepoSummary>,
+    pub open_prs: Vec<IssueItem>,
+    pub review_load: Vec<TeamReviewLoadEntry>,
+    pub projects: Vec<ProjectV2Summary>,
+}

@@ -2792,6 +2792,362 @@ impl GitHubApi {
         }
         results
     }
+
+    pub async fn list_my_orgs_and_projects(
+        &self,
+        token: &str,
+    ) -> Result<crate::models::MyOrgsAndProjectsBundle, String> {
+        let orgs_val = self
+            .request_json(
+                Method::GET,
+                "https://api.github.com/user/orgs?per_page=30",
+                Some(token),
+                None,
+            )
+            .await
+            .unwrap_or(Value::Array(Vec::new()));
+
+        let orgs: Vec<crate::models::OrgSummary> = orgs_val
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| {
+                let login = str_field(&o, "login");
+                crate::models::OrgSummary {
+                    html_url: format!("https://github.com/{login}"),
+                    login,
+                    avatar_url: str_field(&o, "avatar_url"),
+                    description: str_field(&o, "description"),
+                }
+            })
+            .collect();
+
+        let q = r#"
+          query {
+            viewer {
+              login
+              projectsV2(first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                nodes {
+                  id
+                  number
+                  title
+                  url
+                  closed
+                  shortDescription
+                  items { totalCount }
+                }
+              }
+            }
+          }
+        "#;
+        let mut viewer_projects = Vec::new();
+        if let Ok(data) = self.graphql(q, serde_json::json!({}), token).await {
+            let viewer_login = str_field(&data["viewer"], "login");
+            if let Some(nodes) = data["viewer"]["projectsV2"]["nodes"].as_array() {
+                for n in nodes {
+                    if n.is_null() {
+                        continue;
+                    }
+                    viewer_projects.push(crate::models::ProjectV2Summary {
+                        id: str_field(n, "id"),
+                        number: n["number"].as_u64().unwrap_or(0),
+                        title: str_field(n, "title"),
+                        url: str_field(n, "url"),
+                        closed: n["closed"].as_bool().unwrap_or(false),
+                        short_description: str_field(n, "shortDescription"),
+                        total_items: n["items"]["totalCount"].as_u64().unwrap_or(0),
+                        owner_login: viewer_login.clone(),
+                        owner_kind: "user".to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(crate::models::MyOrgsAndProjectsBundle {
+            orgs,
+            viewer_projects,
+        })
+    }
+
+    pub async fn get_org_command_bundle(
+        &self,
+        org_login: &str,
+        token: &str,
+    ) -> Result<crate::models::OrgCommandBundle, String> {
+        let repos_url = format!(
+            "https://api.github.com/orgs/{org_login}/repos?sort=updated&per_page=30"
+        );
+        let repos_val = self
+            .request_json(Method::GET, &repos_url, Some(token), None)
+            .await?;
+        let repos: Vec<RepoSummary> = repos_val
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(parse_repo)
+            .collect();
+
+        let prs_url = format!(
+            "https://api.github.com/search/issues?q=org:{org_login}+type:pr+state:open&sort=updated&per_page=40"
+        );
+        let prs_val = self
+            .request_json(Method::GET, &prs_url, Some(token), None)
+            .await
+            .unwrap_or(Value::Null);
+        let raw_pr_items = prs_val["items"].as_array().cloned().unwrap_or_default();
+        let open_prs: Vec<IssueItem> = raw_pr_items
+            .iter()
+            .map(|v| {
+                let repo_slug = v["repository_url"]
+                    .as_str()
+                    .and_then(|u| u.strip_prefix("https://api.github.com/repos/"))
+                    .unwrap_or("");
+                parse_issue(v, repo_slug)
+            })
+            .collect();
+
+        let mut reviewer_map: std::collections::HashMap<String, (String, Vec<IssueItem>)> =
+            std::collections::HashMap::new();
+        for (raw, parsed) in raw_pr_items.iter().zip(open_prs.iter()) {
+            let mut assigned_any = false;
+            if let Some(assignees) = raw["assignees"].as_array() {
+                for a in assignees {
+                    let login = str_field(a, "login");
+                    if !login.is_empty() {
+                        assigned_any = true;
+                        let avatar = str_field(a, "avatar_url");
+                        let entry = reviewer_map
+                            .entry(login)
+                            .or_insert_with(|| (avatar, Vec::new()));
+                        entry.1.push(parsed.clone());
+                    }
+                }
+            }
+            if !assigned_any && !parsed.user_login.is_empty() {
+                let entry = reviewer_map
+                    .entry(format!("@{} (unassigned)", parsed.user_login))
+                    .or_insert_with(|| (parsed.user_avatar.clone(), Vec::new()));
+                entry.1.push(parsed.clone());
+            }
+        }
+        let mut review_load: Vec<crate::models::TeamReviewLoadEntry> = reviewer_map
+            .into_iter()
+            .map(|(reviewer, (avatar_url, prs))| crate::models::TeamReviewLoadEntry {
+                pending_count: prs.len() as u64,
+                reviewer,
+                avatar_url,
+                prs,
+            })
+            .collect();
+        review_load.sort_by(|a, b| {
+            b.pending_count
+                .cmp(&a.pending_count)
+                .then_with(|| a.reviewer.cmp(&b.reviewer))
+        });
+
+        let q = r#"
+          query($org: String!) {
+            organization(login: $org) {
+              projectsV2(first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                nodes {
+                  id
+                  number
+                  title
+                  url
+                  closed
+                  shortDescription
+                  items { totalCount }
+                }
+              }
+            }
+          }
+        "#;
+        let mut projects = Vec::new();
+        if let Ok(data) = self
+            .graphql(q, serde_json::json!({ "org": org_login }), token)
+            .await
+        {
+            if let Some(nodes) = data["organization"]["projectsV2"]["nodes"].as_array() {
+                for n in nodes {
+                    if n.is_null() {
+                        continue;
+                    }
+                    projects.push(crate::models::ProjectV2Summary {
+                        id: str_field(n, "id"),
+                        number: n["number"].as_u64().unwrap_or(0),
+                        title: str_field(n, "title"),
+                        url: str_field(n, "url"),
+                        closed: n["closed"].as_bool().unwrap_or(false),
+                        short_description: str_field(n, "shortDescription"),
+                        total_items: n["items"]["totalCount"].as_u64().unwrap_or(0),
+                        owner_login: org_login.to_string(),
+                        owner_kind: "org".to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(crate::models::OrgCommandBundle {
+            org_login: org_login.to_string(),
+            repos,
+            open_prs,
+            review_load,
+            projects,
+        })
+    }
+
+    pub async fn get_project_v2_board(
+        &self,
+        owner_login: &str,
+        owner_kind: &str,
+        project_number: u64,
+        token: &str,
+    ) -> Result<crate::models::ProjectV2Board, String> {
+        let root_field = if owner_kind == "org" {
+            "organization"
+        } else {
+            "user"
+        };
+        let q = format!(
+            r#"
+          query($login: String!, $num: Int!) {{
+            {root_field}(login: $login) {{
+              projectV2(number: $num) {{
+                id
+                number
+                title
+                url
+                closed
+                shortDescription
+                field(name: "Status") {{
+                  ... on ProjectV2SingleSelectField {{
+                    options {{ name }}
+                  }}
+                }}
+                items(first: 50) {{
+                  totalCount
+                  nodes {{
+                    id
+                    updatedAt
+                    fieldValueByName(name: "Status") {{
+                      ... on ProjectV2ItemFieldSingleSelectValue {{ name }}
+                    }}
+                    content {{
+                      __typename
+                      ... on Issue {{
+                        title
+                        number
+                        url
+                        repository {{ nameWithOwner }}
+                        assignees(first: 5) {{ nodes {{ login }} }}
+                      }}
+                      ... on PullRequest {{
+                        title
+                        number
+                        url
+                        repository {{ nameWithOwner }}
+                        assignees(first: 5) {{ nodes {{ login }} }}
+                      }}
+                      ... on DraftIssue {{
+                        title
+                        assignees(first: 5) {{ nodes {{ login }} }}
+                      }}
+                    }}
+                  }}
+                }}
+              }}
+            }}
+          }}
+        "#
+        );
+
+        let data = self
+            .graphql(
+                &q,
+                serde_json::json!({ "login": owner_login, "num": project_number }),
+                token,
+            )
+            .await?;
+        let p = &data[root_field]["projectV2"];
+        if p.is_null() {
+            return Err(format!(
+                "Project #{project_number} not found for {owner_login} (ensure token has read:project scope)."
+            ));
+        }
+
+        let mut status_columns: Vec<String> = p["field"]["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|o| o["name"].as_str().map(|s| s.to_string()))
+            .collect();
+        if status_columns.is_empty() {
+            status_columns = vec![
+                "Todo".to_string(),
+                "In Progress".to_string(),
+                "Done".to_string(),
+            ];
+        }
+
+        let mut items = Vec::new();
+        if let Some(nodes) = p["items"]["nodes"].as_array() {
+            for node in nodes {
+                let content = &node["content"];
+                if content.is_null() {
+                    continue;
+                }
+                let status = node["fieldValueByName"]["name"]
+                    .as_str()
+                    .unwrap_or("No Status")
+                    .to_string();
+                let kind = match content["__typename"].as_str().unwrap_or("") {
+                    "PullRequest" => "PULL_REQUEST",
+                    "DraftIssue" => "DRAFT_ISSUE",
+                    _ => "ISSUE",
+                }
+                .to_string();
+                let assignees: Vec<String> = content["assignees"]["nodes"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|a| a["login"].as_str().map(|s| s.to_string()))
+                    .collect();
+                items.push(crate::models::ProjectV2Item {
+                    id: str_field(node, "id"),
+                    title: str_field(content, "title"),
+                    status,
+                    kind,
+                    number: content["number"].as_u64(),
+                    url: str_field(content, "url"),
+                    repo_full_name: str_field(&content["repository"], "nameWithOwner"),
+                    assignees,
+                    updated_at: str_field(node, "updatedAt"),
+                });
+            }
+        }
+
+        let project = crate::models::ProjectV2Summary {
+            id: str_field(p, "id"),
+            number: p["number"].as_u64().unwrap_or(project_number),
+            title: str_field(p, "title"),
+            url: str_field(p, "url"),
+            closed: p["closed"].as_bool().unwrap_or(false),
+            short_description: str_field(p, "shortDescription"),
+            total_items: p["items"]["totalCount"].as_u64().unwrap_or(items.len() as u64),
+            owner_login: owner_login.to_string(),
+            owner_kind: owner_kind.to_string(),
+        };
+
+        Ok(crate::models::ProjectV2Board {
+            project,
+            status_columns,
+            items,
+        })
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> String {

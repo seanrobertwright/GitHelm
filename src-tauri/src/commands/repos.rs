@@ -652,3 +652,40 @@ pub async fn batch_update_github_topics(
         .batch_update_repo_topics(&repos, &add_topics, &remove_topics, &tok)
         .await)
 }
+
+#[tauri::command]
+pub async fn list_my_orgs_and_projects(
+    state: State<'_, AppState>,
+) -> Result<crate::models::MyOrgsAndProjectsBundle, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to view organizations and GitHub Projects v2.".to_string())?;
+    state.github.list_my_orgs_and_projects(&tok).await
+}
+
+#[tauri::command]
+pub async fn get_org_command_bundle(
+    org_login: String,
+    state: State<'_, AppState>,
+) -> Result<crate::models::OrgCommandBundle, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to load organization command view.".to_string())?;
+    state.github.get_org_command_bundle(&org_login, &tok).await
+}
+
+#[tauri::command]
+pub async fn get_project_v2_board(
+    owner_login: String,
+    owner_kind: String,
+    project_number: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::models::ProjectV2Board, String> {
+    let tok = state
+        .active_token()
+        .ok_or_else(|| "Sign in to open GitHub Projects v2 boards.".to_string())?;
+    state
+        .github
+        .get_project_v2_board(&owner_login, &owner_kind, project_number, &tok)
+        .await
+}
