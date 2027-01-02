@@ -45,9 +45,11 @@ jobs:
             blood build githelm_engine --emit cdylib -o ../src-tauri/binaries/githelm-engine.so
           fi
           blood build githelm_engine.main -o ../src-tauri/binaries/githelm-engine
-          cd ../engine-wasm
-          blood build githelm_wasm --target wasm32-unknown-unknown --emit cdylib -o ../public/githelm_core.wasm
-          cp ../public/githelm_core.wasm ../extension/lib/githelm_core.wasm
+          if [ "${{ matrix.platform }}" != "macos-latest" ]; then
+            cd ../engine-wasm
+            blood build githelm_wasm --target wasm32-unknown-unknown --emit cdylib -o ../public/githelm_core.wasm
+            cp ../public/githelm_core.wasm ../extension/lib/githelm_core.wasm
+          fi
 
       - name: Install Blood & compile native engine (Windows)
         if: matrix.platform == 'windows-latest'
