@@ -25,17 +25,19 @@
 | **Wave 9.2** | `SHIPPED` (`v0.4.0`) | `63aa4fb` (#22) | Hunk-Level Staging (`git apply --cached` stage/unstage/discard per hunk) & Interactive Rebase Studio (visual pick/reword/squash/fixup/drop, reorder, Continue/Skip/Abort recovery) |
 | **Wave 10** | `SHIPPED` (`v0.4.0`) | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
 | **Wave 11** | `SHIPPED` (`v0.4.0`) | `33d7e8d` (#26) | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
+| **v0.5.0 Total Blood Core** | `SHIPPED` (`v0.5.0`) | #28–#36 (`548ed13`) | **Phases 1–6 Complete:** In-process Blood C-ABI `cdylib`, concurrent Blood Git engine + native rebase editor, native `.blood`/15-lang highlighter + GFM Markdown + paired diffs, SQLite (`bsqlite`/`cache`) + resident `fuzzy` palette, DPAPI vault + audited `sealed_box.c` FFI, native HTTPS (`winhttp`/`libcurl`) + AI orchestrator + `jsonrpc` `blood_dispatch`, pure-Blood `githelm_core.wasm` (175 KB), native MCP stdio server (`githelm-engine mcp`), zero-C TUI (`githelm-engine tui`), and Blood background notification poller |
 
 ---
 
-## 2. Immediate Release Gate — `v0.3.0` (Wave 7 + Public Launch Pack)
+## 2. Next Planned Backlog — Wave 12 (`NEXT`)
 
-Before or alongside Wave 8, close out the pending launch items from [`docs/LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md):
+All Waves 1–11 and Total Blood Migration Phases 1–6 are shipped in `v0.5.0`. Planned next milestones:
 
-- [x] Document Wave 7, Wave 8 & Wave 9.1 in `CHANGELOG.md` and bump versions (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`) to `0.3.0`.
-- [ ] Optional: register branded GitHelm GitHub OAuth App (Device Flow) and wire default Client ID in `src-tauri/src/models.rs`.
-- [ ] Capture 2–3 crisp screenshots + a 30s demo GIF (Morning Briefing + `Ctrl+K`, Split View + AI PR Summary, Floating Tray + Chrome Clipper).
-- [ ] Flip `seanrobertwright/GitHelm` from Private → Public and cut `v0.3.0` release tag so GitHub Actions builds signed `.msi`/`.exe`, `.dmg`, and `.AppImage`/`.deb`.
+- **Deep Rust Slim-Down (`v0.6.0`):** Route remaining Rust REST wrappers through Blood `github-api` + `blood_dispatch`, drop `reqwest`/`chrono`/`base64` from `src-tauri/Cargo.toml`, and remove unused frontend `highlight.js`/`react-markdown` bundles once Browser Preview renders via `githelm_core.wasm`.
+- **Live File Watcher (`pkg/watch`) & Tree-Sitter AST (`pkg/tree_sitter`):** Real-time dirty-repo updates in Local Workshop and AST-powered `#symbol` go-to-definition.
+- **1-Click MCP Agent Registration & Extended Tools:** Auto-register `githelm-engine mcp` into Claude Code, Codex, and Antigravity configs from Settings, plus PR review / diff / issue-creation MCP tools.
+- **GitHub Projects v2 & Org Command View:** Cross-repo org dashboard, Projects v2 GraphQL boards, and team review-load matrix.
+- **Interactive TUI v2:** Raw-mode keyboard navigation, interactive hunk staging, and live CI log tailing over SSH.
 
 ---
 
