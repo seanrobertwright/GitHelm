@@ -296,6 +296,20 @@ export default function App() {
     };
   }, [activeAccount?.login]);
 
+  // Wave 12.1: Subscribe to Blood `pkg/watch` live workspace file-change events
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    listen('githelm://workspace-changed', () => {
+      void refreshLocalRepos();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [refreshLocalRepos]);
+
   // Pointer-based Drag-to-Split (works reliably on Windows WebView2, macOS & Linux)
   useEffect(() => {
     if (!dragTab) return;

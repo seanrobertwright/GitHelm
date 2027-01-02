@@ -523,7 +523,14 @@ export function CommandPalette({
                               {sym.kind}
                             </span>
                             <span className="truncate font-mono font-semibold text-[var(--gh-text)]">
-                              {sym.name}
+                              {sym.container ? (
+                                <>
+                                  <span className="text-[var(--gh-subtle)]">{sym.container}::</span>
+                                  {sym.name}
+                                </>
+                              ) : (
+                                sym.name
+                              )}
                             </span>
                           </div>
                           <span className="shrink-0 font-mono text-[10px] text-emerald-400">

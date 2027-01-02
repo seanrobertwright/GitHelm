@@ -809,6 +809,8 @@ pub struct LocalSymbolHit {
     pub kind: String,
     pub name: String,
     pub signature: String,
+    #[serde(default)]
+    pub container: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

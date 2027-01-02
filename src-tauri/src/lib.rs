@@ -347,6 +347,84 @@ pub fn run() {
                     }
                 }
             });
+
+            // Wave 12.1: Blood `pkg/watch` live workspace filesystem watcher
+            let watch_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                loop {
+                    let roots: Vec<String> = {
+                        let state = watch_handle.state::<AppState>();
+                        let list = state
+                            .settings
+                            .lock()
+                            .map(|s| s.workspace_roots.clone())
+                            .unwrap_or_default();
+                        list.into_iter()
+                            .filter(|r| !r.trim().is_empty() && std::path::Path::new(r).is_dir())
+                            .collect()
+                    };
+                    if roots.is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        continue;
+                    }
+                    let Some(bin) = blood_engine::locate_blood_engine_binary() else {
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        continue;
+                    };
+                    let mut cmd = tokio::process::Command::new(&bin);
+                    cmd.arg("watch").arg("--coalesce-ms").arg("300");
+                    for r in &roots {
+                        cmd.arg(r);
+                    }
+                    cmd.stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        cmd.creation_flags(0x08000000);
+                    }
+                    let Ok(mut child) = cmd.spawn() else {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        continue;
+                    };
+                    let Some(stdout) = child.stdout.take() else {
+                        let _ = child.kill().await;
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        continue;
+                    };
+                    let mut lines = BufReader::new(stdout).lines();
+                    let mut last_emit = std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(std::time::Instant::now);
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                            let is_ready = val.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                            if is_ready {
+                                continue;
+                            }
+                            let has_events = val
+                                .get("events")
+                                .and_then(|v| v.as_array())
+                                .map(|a| !a.is_empty())
+                                .unwrap_or(false);
+                            let overflowed = val
+                                .get("overflowed")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            if (has_events || overflowed)
+                                && last_emit.elapsed() >= std::time::Duration::from_millis(1500)
+                            {
+                                last_emit = std::time::Instant::now();
+                                if let Some(w) = watch_handle.get_webview_window("main") {
+                                    let _ = w.emit("githelm://workspace-changed", &val);
+                                }
+                            }
+                        }
+                    }
+                    let _ = child.wait().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

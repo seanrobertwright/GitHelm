@@ -1368,6 +1368,7 @@ pub fn fallback_symbol_search(
                                 kind: kind.to_string(),
                                 name: sym_name,
                                 signature: line.trim().chars().take(160).collect(),
+                                container: String::new(),
                             });
                         }
                     }

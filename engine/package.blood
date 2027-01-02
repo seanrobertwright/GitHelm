@@ -8,6 +8,9 @@ Package {
         linux: Link { c_sources: ["c/dpapi_stub.c", "c/http_unix.c"], libs: ["dl"] }
         macos: Link { c_sources: ["c/dpapi_stub.c", "c/http_unix.c"] }
     }
+    grants: [
+        Grant { via: ["watch", "walk"], source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "yaml", source: .Blood }
@@ -19,5 +22,6 @@ Package {
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "mcp", source: .Blood }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
     ]
 }
