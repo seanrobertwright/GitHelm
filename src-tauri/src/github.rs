@@ -9,24 +9,37 @@ use crate::models::{
     WorkflowArtifactItem, WorkflowDefinitionItem, WorkflowDispatchInput, WorkflowDispatchSchema,
     WorkflowJobItem, WorkflowJobLogResponse, WorkflowRunItem, WorkflowStepItem,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::{Client, Method, Response};
 use serde_json::Value;
 use std::sync::Mutex;
 
+#[derive(Debug, Clone, Copy)]
+enum Method {
+    GET,
+    POST,
+    PUT,
+    PATCH,
+    DELETE,
+}
+
+impl Method {
+    fn as_str(self) -> &'static str {
+        match self {
+            Method::GET => "GET",
+            Method::POST => "POST",
+            Method::PUT => "PUT",
+            Method::PATCH => "PATCH",
+            Method::DELETE => "DELETE",
+        }
+    }
+}
+
 pub struct GitHubApi {
-    client: Client,
     pub rate_limit: Mutex<RateLimitInfo>,
 }
 
 impl GitHubApi {
     pub fn new() -> Self {
-        let client = Client::builder()
-            .user_agent("GitHelm/0.1.0")
-            .build()
-            .expect("reqwest client");
         Self {
-            client,
             rate_limit: Mutex::new(RateLimitInfo {
                 limit: 60,
                 remaining: 60,
@@ -42,27 +55,13 @@ impl GitHubApi {
             .unwrap_or_default()
     }
 
-    fn record_headers(&self, res: &Response) {
-        let headers = res.headers();
-        let limit = headers
-            .get("x-ratelimit-limit")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let remaining = headers
-            .get("x-ratelimit-remaining")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let reset = headers
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-
-        if let (Some(l), Some(rem)) = (limit, remaining) {
+    fn record_blood_rate_limit(&self, rl: &RateLimitInfo) {
+        if rl.limit > 0 {
             if let Ok(mut g) = self.rate_limit.lock() {
-                g.limit = l;
-                g.remaining = rem;
-                if let Some(rst) = reset {
-                    g.reset_epoch = rst;
+                g.limit = rl.limit;
+                g.remaining = rl.remaining;
+                if rl.reset_epoch > 0 {
+                    g.reset_epoch = rl.reset_epoch;
                 }
             }
         }
@@ -75,47 +74,39 @@ impl GitHubApi {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        let url = if path_or_url.starts_with("https://") {
-            path_or_url.to_string()
-        } else {
-            format!("https://api.github.com{}", path_or_url)
-        };
+        let body_str = body
+            .as_ref()
+            .map(|b| serde_json::to_string(b).map_err(|e| e.to_string()))
+            .transpose()?;
+        let res = crate::blood_engine::github_api_call_with_blood(
+            method.as_str(),
+            path_or_url,
+            token,
+            body_str.as_deref(),
+            None,
+            "application/vnd.github+json",
+            "application/json",
+            30_000,
+        )
+        .await
+        .map_err(|e| format!("Network error contacting GitHub: {e}"))?;
+        self.record_blood_rate_limit(&res.rate_limit);
 
-        let mut req = self
-            .client
-            .request(method, &url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-
-        if let Some(tok) = token {
-            if !tok.trim().is_empty() {
-                req = req.bearer_auth(tok.trim());
-            }
+        if res.status == 0 {
+            return Err(format!("Network error contacting GitHub: {}", res.error));
         }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-
-        let res = req
-            .send()
-            .await
-            .map_err(|e| format!("Network error contacting GitHub: {e}"))?;
-        self.record_headers(&res);
-
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let detail = serde_json::from_str::<Value>(&text)
+        if !res.ok {
+            let detail = serde_json::from_str::<Value>(&res.body)
                 .ok()
                 .and_then(|v| v["message"].as_str().map(|s| s.to_string()))
-                .unwrap_or(text);
-            return Err(format!("GitHub HTTP {}: {}", status.as_u16(), detail));
+                .unwrap_or(res.body);
+            return Err(format!("GitHub HTTP {}: {}", res.status, detail));
         }
 
-        if text.trim().is_empty() {
+        if res.body.trim().is_empty() {
             Ok(Value::Null)
         } else {
-            serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+            serde_json::from_str::<Value>(&res.body).map_err(|e| e.to_string())
         }
     }
 
@@ -159,9 +150,7 @@ impl GitHubApi {
         language: Option<&str>,
         token: Option<&str>,
     ) -> Result<Vec<RepoSummary>, String> {
-        let since = (chrono::Utc::now() - chrono::Duration::days(14))
-            .format("%Y-%m-%d")
-            .to_string();
+        let since = crate::blood_engine::utc_date_days_ago(14);
         let mut q = format!("created:>{since} stars:>15");
         if let Some(lang) = language {
             if !lang.trim().is_empty() && lang != "all" {
@@ -252,12 +241,7 @@ impl GitHubApi {
         let encoding = str_field(&val, "encoding");
         let raw_b64 = str_field(&val, "content");
         let content = if encoding == "base64" {
-            let stripped: String = raw_b64.chars().filter(|c| !c.is_whitespace()).collect();
-            STANDARD
-                .decode(stripped)
-                .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-                .unwrap_or_default()
+            crate::blood_engine::base64_decode_with_blood(&raw_b64).unwrap_or_default()
         } else {
             raw_b64
         };
@@ -283,7 +267,7 @@ impl GitHubApi {
         token: &str,
     ) -> Result<String, String> {
         let clean = path.trim_matches('/');
-        let b64 = STANDARD.encode(content.as_bytes());
+        let b64 = crate::blood_engine::base64_encode_with_blood(content)?;
         let mut payload = serde_json::json!({
             "message": if commit_message.trim().is_empty() {
                 format!("Update {clean} via GitHelm")
@@ -957,35 +941,34 @@ impl GitHubApi {
         job_id: u64,
         token: Option<&str>,
     ) -> Result<WorkflowJobLogResponse, String> {
-        let url = format!(
-            "https://api.github.com/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
-        );
-        let mut req = self
-            .client
-            .request(Method::GET, &url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
-            req = req.bearer_auth(tok);
-        }
-        let res = req.send().await.map_err(|e| format!("Network error: {e}"))?;
-        self.record_headers(&res);
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
-        if !status.is_success() {
-            if status.as_u16() == 404 {
+        let res = crate::blood_engine::github_api_call_with_blood(
+            "GET",
+            &format!("/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"),
+            token.filter(|t| !t.trim().is_empty()),
+            None,
+            None,
+            "application/vnd.github+json",
+            "",
+            45_000,
+        )
+        .await
+        .map_err(|e| format!("Network error: {e}"))?;
+        self.record_blood_rate_limit(&res.rate_limit);
+        let text = res.body;
+        if !res.ok {
+            if res.status == 404 {
                 return Err(
                     "Job logs are not available yet (the job may still be queued or logs expired)."
                         .to_string(),
                 );
             }
-            if status.as_u16() == 401 || status.as_u16() == 403 {
+            if res.status == 401 || res.status == 403 {
                 return Err(
                     "Sign in with a GitHub account that has Actions read access to view job logs."
                         .to_string(),
                 );
             }
-            return Err(format!("GitHub Logs API {status}: {text}"));
+            return Err(format!("GitHub Logs API {}: {text}", res.status));
         }
 
         if let Some(blood) =
@@ -1161,7 +1144,7 @@ impl GitHubApi {
             .unwrap_or_else(std::env::temp_dir)
             .to_string_lossy()
             .to_string();
-        if let Some(res) = crate::blood_engine::download_actions_artifact_with_blood(
+        crate::blood_engine::download_actions_artifact_with_blood(
             owner,
             repo,
             artifact_id,
@@ -1170,45 +1153,7 @@ impl GitHubApi {
             &dl_dir,
         )
         .await
-        {
-            return res;
-        }
-        let url = format!(
-            "https://api.github.com/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip"
-        );
-        let res = self
-            .client
-            .request(Method::GET, &url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .bearer_auth(token.trim())
-            .send()
-            .await
-            .map_err(|e| format!("Network error downloading artifact: {e}"))?;
-        self.record_headers(&res);
-        let status = res.status();
-        if !status.is_success() {
-            let text = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "GitHub Artifact Download HTTP {}: {}",
-                status.as_u16(),
-                text
-            ));
-        }
-        let bytes = res
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed reading artifact bytes: {e}"))?;
-
-        let target_dir = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let filename = format!("{}-{artifact_id}.zip", sanitize_artifact_filename(artifact_name));
-        let dest = target_dir.join(filename);
-        tokio::fs::write(&dest, &bytes)
-            .await
-            .map_err(|e| format!("Failed saving artifact to {}: {e}", dest.display()))?;
-        Ok(dest.to_string_lossy().to_string())
+        .unwrap_or_else(|| Err("Blood engine unavailable for artifact download.".to_string()))
     }
 
     pub async fn list_notifications(&self, token: &str) -> Result<Vec<NotificationItem>, String> {
@@ -1402,9 +1347,6 @@ impl GitHubApi {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| "Invalid asset file path.".to_string())?;
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| format!("Failed reading asset file {}: {e}", path.display()))?;
         let upload_url = build_asset_upload_url(upload_url_template, file_name);
         let content_type = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
             "zip" => "application/zip",
@@ -1413,24 +1355,24 @@ impl GitHubApi {
             "txt" | "md" | "sig" => "text/plain",
             _ => "application/octet-stream",
         };
-        let res = self
-            .client
-            .request(Method::POST, &upload_url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("Content-Type", content_type)
-            .bearer_auth(token.trim())
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|e| format!("Network error uploading asset: {e}"))?;
-        self.record_headers(&res);
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!("GitHub Asset Upload HTTP {}: {}", status.as_u16(), text));
+        let path_str = path.to_string_lossy().to_string();
+        let res = crate::blood_engine::github_api_call_with_blood(
+            "POST",
+            &upload_url,
+            Some(token.trim()),
+            None,
+            Some(&path_str),
+            "application/vnd.github+json",
+            content_type,
+            120_000,
+        )
+        .await
+        .map_err(|e| format!("Network error uploading asset: {e}"))?;
+        self.record_blood_rate_limit(&res.rate_limit);
+        if !res.ok {
+            return Err(format!("GitHub Asset Upload HTTP {}: {}", res.status, res.body));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&res.body).map_err(|e| e.to_string())?;
         Ok(ReleaseAsset {
             name: str_field(&v, "name"),
             size: v["size"].as_u64().unwrap_or(0),
@@ -1925,32 +1867,27 @@ impl GitHubApi {
         token: Option<&str>,
     ) -> Result<Vec<CodeSearchHit>, String> {
         let q = urlencoding_simple(query.trim());
-        let url = format!("https://api.github.com/search/code?q={q}&per_page=25");
-        let mut req = self
-            .client
-            .request(Method::GET, &url)
-            .header("Accept", "application/vnd.github.text-match+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(tok) = token {
-            if !tok.trim().is_empty() {
-                req = req.bearer_auth(tok.trim());
-            }
-        }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| format!("Network error contacting GitHub: {e}"))?;
-        self.record_headers(&res);
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let detail = serde_json::from_str::<Value>(&text)
+        let res = crate::blood_engine::github_api_call_with_blood(
+            "GET",
+            &format!("/search/code?q={q}&per_page=25"),
+            token,
+            None,
+            None,
+            "application/vnd.github.text-match+json",
+            "",
+            30_000,
+        )
+        .await
+        .map_err(|e| format!("Network error contacting GitHub: {e}"))?;
+        self.record_blood_rate_limit(&res.rate_limit);
+        if !res.ok {
+            let detail = serde_json::from_str::<Value>(&res.body)
                 .ok()
                 .and_then(|v| v["message"].as_str().map(|s| s.to_string()))
-                .unwrap_or(text);
-            return Err(format!("GitHub HTTP {}: {}", status.as_u16(), detail));
+                .unwrap_or(res.body);
+            return Err(format!("GitHub HTTP {}: {}", res.status, detail));
         }
-        let val: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let val: Value = serde_json::from_str(&res.body).map_err(|e| e.to_string())?;
         Ok(val["items"]
             .as_array()
             .map(|arr| {

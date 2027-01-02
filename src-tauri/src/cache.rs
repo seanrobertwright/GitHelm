@@ -63,7 +63,7 @@ impl OfflineCache {
                         session_id,
                         "legacy_cache_migrated",
                         "true",
-                        &chrono::Utc::now().to_rfc3339(),
+                        &blood_engine::utc_rfc3339_now(),
                     );
                 }
             }
@@ -86,7 +86,7 @@ impl OfflineCache {
 
     pub fn put<T: Serialize>(&self, key: &str, val: &T) {
         if let Ok(json) = serde_json::to_string(val) {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = blood_engine::utc_rfc3339_now();
             if blood_engine::store_put_with_blood(
                 &self.db_path_str(),
                 self.session_id,
@@ -122,7 +122,7 @@ impl OfflineCache {
     }
 
     pub fn put_meta(&self, key: &str, value_json: &str) -> bool {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = blood_engine::utc_rfc3339_now();
         blood_engine::store_meta_put_with_blood(
             &self.db_path_str(),
             self.session_id,

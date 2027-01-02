@@ -100,6 +100,7 @@ pub struct GitHubApiRequest {
     pub path_or_url: str
     pub token: Option<str> = .None
     pub body_json: Option<str> = .None
+    pub body_file_path: Option<str> = .None
     pub accept: str = "application/vnd.github+json"
     pub content_type: str = "application/json"
     pub timeout_ms: u32 = 30000
@@ -196,7 +197,7 @@ priv fn build_github_headers(
 }
 
 /// Executes any GitHub REST/GraphQL/raw HTTP request through Blood's native HTTPS client.
-pub fn github_api_call_blood(req: GitHubApiRequest) -> BloodHttpResult needs { NativeHttp } {
+pub fn github_api_call_blood(req: GitHubApiRequest) -> BloodHttpResult needs { std.sys.Fs, NativeHttp } {
     let url = if req.path_or_url.starts_with("http://") || req.path_or_url.starts_with("https://") {
         req.path_or_url.clone()
     } else if req.path_or_url.starts_with("/") {
@@ -205,9 +206,23 @@ pub fn github_api_call_blood(req: GitHubApiRequest) -> BloodHttpResult needs { N
         "https://api.github.com/${req.path_or_url}"
     }
 
-    let body_bytes: Vec<u8> = match req.body_json {
-        .Some(b) => std.bytes.of_str(b)
-        .None => []
+    let body_bytes: Vec<u8> = match req.body_file_path {
+        .Some(fp) if !fp.trim().is_empty() => match (try std.sys.Fs.read(fp)).ok() {
+            .Some(b) => b
+            .None => {
+                return BloodHttpResult {
+                    ok: false,
+                    status: 0,
+                    body: "",
+                    error: "Failed reading asset file $fp",
+                    rate_limit: RateLimitModel {},
+                }
+            }
+        }
+        _ => match req.body_json {
+            .Some(b) => std.bytes.of_str(b)
+            .None => []
+        }
     }
     let headers = build_github_headers(req.token.clone(), req.accept, req.content_type, !body_bytes.is_empty())
     let resp = http_call_blood(req.method, url, headers, body_bytes.view_of(), req.timeout_ms)
@@ -227,7 +242,7 @@ pub fn github_api_call_blood(req: GitHubApiRequest) -> BloodHttpResult needs { N
 }
 
 /// Verifies a GitHub PAT/OAuth token against `GET https://api.github.com/user`.
-pub fn verify_token_user_blood(token_redacted: std.Redacted<str>) -> VerifyTokenResponse needs { NativeHttp } {
+pub fn verify_token_user_blood(token_redacted: std.Redacted<str>) -> VerifyTokenResponse needs { std.sys.Fs, NativeHttp } {
     let trimmed = token_redacted.expose().to_owned().trim()
     if trimmed.is_empty() {
         return VerifyTokenResponse {
@@ -343,7 +358,7 @@ pub fn start_device_flow_blood(client_id: str) -> DeviceFlowStartResponse needs 
 }
 
 /// Polls GitHub OAuth Device Flow (`POST https://github.com/login/oauth/access_token`).
-pub fn poll_device_flow_blood(client_id: str, device_code: str) -> DeviceFlowPollResponse needs { NativeHttp } {
+pub fn poll_device_flow_blood(client_id: str, device_code: str) -> DeviceFlowPollResponse needs { std.sys.Fs, NativeHttp } {
     let cid = client_id.trim()
     let dc = device_code.trim()
     let form_body = "client_id=$cid&device_code=$dc&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
@@ -398,7 +413,7 @@ pub fn poll_device_flow_blood(client_id: str, device_code: str) -> DeviceFlowPol
 }
 
 /// Checks latest GitHelm release on GitHub and compares SemVer natively in Blood.
-pub fn check_latest_release_blood(req: CheckUpdatesRequest) -> CheckUpdatesResponse needs { NativeHttp } {
+pub fn check_latest_release_blood(req: CheckUpdatesRequest) -> CheckUpdatesResponse needs { std.sys.Fs, NativeHttp } {
     let releases_url = "https://github.com/seanrobertwright/GitHelm/releases"
     let res = github_api_call_blood(GitHubApiRequest {
         method: "GET",
@@ -452,7 +467,7 @@ pub fn check_latest_release_blood(req: CheckUpdatesRequest) -> CheckUpdatesRespo
     }
 }
 
-priv fn strip_ascii_ws(raw: str) -> str {
+pub fn strip_ascii_ws(raw: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     for i in 0..raw.len() {
         let b = raw.byte(i)
@@ -464,7 +479,7 @@ priv fn strip_ascii_ws(raw: str) -> str {
 }
 
 /// Fetches and decodes `hits.json` from the user's private Git-It bookmarks repository.
-pub fn gitit_fetch_hits_blood(req: GitItRemoteFetchRequest) -> GitItRemoteFetchResponse needs { NativeHttp } {
+pub fn gitit_fetch_hits_blood(req: GitItRemoteFetchRequest) -> GitItRemoteFetchResponse needs { std.sys.Fs, NativeHttp } {
     let owner = req.owner.trim()
     let repo = req.repo.trim()
     let token = req.token.trim()
@@ -572,7 +587,7 @@ priv fn put_hits_with_retry_blood(
     incoming_opt: Option<GitItHitModel>,
     remove_target: str,
     now_iso: str,
-) -> GitItRemoteMutateResponse needs { NativeHttp } {
+) -> GitItRemoteMutateResponse needs { std.sys.Fs, NativeHttp } {
     let budget = schedule.RetryBudget.new(4, 1)
     let attempts: u64 = 0
 
@@ -637,7 +652,7 @@ priv fn put_hits_with_retry_blood(
 }
 
 /// Upserts a bookmark in remote `hits.json` with optimistic-concurrency 409/422 retries.
-pub fn gitit_upsert_remote_blood(req: GitItRemoteUpsertRequest) -> GitItRemoteMutateResponse needs { NativeHttp } {
+pub fn gitit_upsert_remote_blood(req: GitItRemoteUpsertRequest) -> GitItRemoteMutateResponse needs { std.sys.Fs, NativeHttp } {
     let msg = "GitHelm / Git It: ${req.incoming.fullName}"
     put_hits_with_retry_blood(
         req.owner,
@@ -651,7 +666,7 @@ pub fn gitit_upsert_remote_blood(req: GitItRemoteUpsertRequest) -> GitItRemoteMu
 }
 
 /// Removes a bookmark from remote `hits.json` with optimistic-concurrency 409/422 retries.
-pub fn gitit_remove_remote_blood(req: GitItRemoteRemoveRequest) -> GitItRemoteMutateResponse needs { NativeHttp } {
+pub fn gitit_remove_remote_blood(req: GitItRemoteRemoveRequest) -> GitItRemoteMutateResponse needs { std.sys.Fs, NativeHttp } {
     let msg = "GitHelm: remove ${req.full_name}"
     put_hits_with_retry_blood(
         req.owner,

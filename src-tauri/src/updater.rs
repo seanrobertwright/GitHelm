@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -82,68 +81,9 @@ pub async fn check_latest_release(
     token: Option<&str>,
     in_app_ready: bool,
 ) -> Result<UpdateCheckResult, String> {
-    if let Some(res) =
-        crate::blood_engine::check_latest_release_with_blood(CURRENT_VERSION, token, in_app_ready)
-            .await
-    {
-        return res;
-    }
-    let client = Client::builder()
-        .user_agent(format!("GitHelm/{CURRENT_VERSION}"))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let mut req = client
-        .get("https://api.github.com/repos/seanrobertwright/GitHelm/releases/latest")
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-
-    if let Some(tok) = token {
-        if !tok.trim().is_empty() {
-            req = req.bearer_auth(tok.trim());
-        }
-    }
-
-    let res = req.send().await.map_err(|e| e.to_string())?;
-    if res.status().as_u16() == 404 {
-        return Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
-            update_available: false,
-            release_url: RELEASES_PAGE_URL.to_string(),
-            release_notes: "You are running the latest build (no public release tagged yet)."
-                .to_string(),
-            in_app_updater_ready: in_app_ready,
-        });
-    }
-    if !res.status().is_success() {
-        return Err(format!("Release check returned HTTP {}", res.status()));
-    }
-
-    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    let latest_tag = body["tag_name"]
-        .as_str()
-        .unwrap_or(CURRENT_VERSION)
-        .to_string();
-    let release_url = body["html_url"]
-        .as_str()
-        .unwrap_or(RELEASES_PAGE_URL)
-        .to_string();
-    let release_notes = body["body"].as_str().unwrap_or("").to_string();
-
-    let update_available =
-        crate::blood_engine::is_newer_semver_with_blood(CURRENT_VERSION, &latest_tag)
-            .await
-            .unwrap_or_else(|| is_newer_version(CURRENT_VERSION, &latest_tag));
-
-    Ok(UpdateCheckResult {
-        current_version: CURRENT_VERSION.to_string(),
-        latest_version: latest_tag.trim_start_matches(['v', 'V']).to_string(),
-        update_available,
-        release_url,
-        release_notes,
-        in_app_updater_ready: in_app_ready,
-    })
+    crate::blood_engine::check_latest_release_with_blood(CURRENT_VERSION, token, in_app_ready)
+        .await
+        .unwrap_or_else(|| Err("Blood engine unavailable for release check.".to_string()))
 }
 
 pub fn app_has_updater_pubkey(app: &AppHandle) -> bool {
