@@ -26,13 +26,13 @@
 | **Wave 10** | `SHIPPED` (`v0.4.0`) | `655ebe4` (#23) | Security & Dependabot Command View (Dependabot/Secret/Code Scanning triage + dismiss/reopen), Actions Secrets & Variables Manager (NaCl sealed-box encryption in Rust), Multi-Repo Batch Ops (concurrent `git fetch`, workspace audit, batch GitHub topics) |
 | **Wave 11** | `SHIPPED` (`v0.4.0`) | `33d7e8d` (#26) | Blood Native Core Expansion: persistent NDJSON `githelm-engine serve` worker, Blood git/diff parsers (`git_parse.blood`), Blood CI log & triage (`ci_log.blood`, `triage.blood`), and cross-repo `#symbol` outline indexer (`symbols.blood` + `Ctrl+K` `#Sym`) |
 | **v0.5.0 Total Blood Core** | `SHIPPED` (`v0.5.0`) | #28–#36 (`548ed13`) | **Phases 1–6 Complete:** In-process Blood C-ABI `cdylib`, concurrent Blood Git engine + native rebase editor, native `.blood`/15-lang highlighter + GFM Markdown + paired diffs, SQLite (`bsqlite`/`cache`) + resident `fuzzy` palette, DPAPI vault + audited `sealed_box.c` FFI, native HTTPS (`winhttp`/`libcurl`) + AI orchestrator + `jsonrpc` `blood_dispatch`, pure-Blood `githelm_core.wasm` (175 KB), native MCP stdio server (`githelm-engine mcp`), zero-C TUI (`githelm-engine tui`), and Blood background notification poller |
-| **Wave 12 (`v0.6.0`)** | `ON MAIN (UNRELEASED)` | #38–#43 | Deep Rust & JS slim-down (stripped `reqwest`, `chrono`, runtime `base64`, `highlight.js`, `react-markdown`, `rehype-*`, `remark-gfm`; ported Markdown/highlight to `githelm_core.wasm`), Blood `pkg/watch` live workspace watcher + scope-aware `#symbol` extractor, 1-click MCP agent registration + `githelm_pr_diff`/`githelm_pr_review`/`githelm_create_issue` tools, Org Command View + GitHub Projects v2 GraphQL boards + Team Review-Load Matrix, and raw-mode Interactive TUI v2 (`pkg/terminal`) with hunk staging & live CI log tailing |
+| **Wave 12 (`v0.6.0`)** | `SHIPPED` (`v0.6.0`) | #38–#43 | Deep Rust & JS slim-down (stripped `reqwest`, `chrono`, runtime `base64`, `highlight.js`, `react-markdown`, `rehype-*`, `remark-gfm`; ported Markdown/highlight to `githelm_core.wasm`), Blood `pkg/watch` live workspace watcher + scope-aware `#symbol` extractor, 1-click MCP agent registration + `githelm_pr_diff`/`githelm_pr_review`/`githelm_create_issue` tools, Org Command View + GitHub Projects v2 GraphQL boards + Team Review-Load Matrix, and raw-mode Interactive TUI v2 (`pkg/terminal`) with hunk staging & live CI log tailing |
 
 ---
 
-## 2. Wave 12 (`ON MAIN (UNRELEASED)`)
+## 2. Wave 12 (`SHIPPED` — `v0.6.0`)
 
-All Wave 12 milestones are implemented on `main`, ready to tag `v0.6.0`:
+All Wave 12 milestones are shipped in `v0.6.0`:
 
 - [x] **Deep Rust & JS Slim-Down (`v0.6.0`):** Routed 100% of HTTP & base64 through Blood, dropped `reqwest`/`chrono`/runtime `base64` from `src-tauri/Cargo.toml`, ported Markdown & syntax highlighting into `githelm_core.wasm`, and removed `highlight.js`, `react-markdown`, `rehype-raw`, `rehype-sanitize`, and `remark-gfm` (-196 npm packages).
 - [x] **Live File Watcher (`pkg/watch`) & Scope-Aware `#symbol` Extractor:** Native OS filesystem watching emitting `githelm://workspace-changed` to auto-refresh Local Workshop, plus container-aware `#symbol` extraction (`impl`/`class`/`trait`/`service`, Go receivers, arrow functions).
