@@ -852,4 +852,19 @@ export const api = {
     call<number>('blood_palette_sync', { items }),
   bloodPaletteQuery: (query: string, limit = 20) =>
     call<SearchResponse>('blood_palette_query', { query, limit }),
+  getMcpAgentStatus: async () => {
+    if (!isTauriRuntime()) {
+      return [
+        { id: 'claude', label: 'Claude Code', config_path: '~/.claude.json', registered: false, binary_path: 'githelm-engine' },
+        { id: 'codex', label: 'OpenAI Codex', config_path: '~/.codex/config.toml', registered: false, binary_path: 'githelm-engine' },
+        { id: 'agy', label: 'Google Antigravity', config_path: '~/.gemini/antigravity/mcp_config.json', registered: false, binary_path: 'githelm-engine' },
+      ];
+    }
+    return call<Array<{ id: string; label: string; config_path: string; registered: boolean; binary_path: string }>>('get_mcp_agent_status');
+  },
+  registerMcpAgent: (target: string) =>
+    call<{ id: string; label: string; config_path: string; registered: boolean; binary_path: string }>(
+      'register_mcp_agent',
+      { target },
+    ),
 };

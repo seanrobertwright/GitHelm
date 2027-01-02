@@ -52,6 +52,68 @@ struct McpToolCallResult {
     isError: bool = false
 }
 
+@derive(std.Json)
+struct McpPrDiffArgs {
+    owner: str
+    repo: str
+    number: u64
+    token: str = ""
+}
+
+@derive(std.Json)
+struct McpPrReviewArgs {
+    owner: str
+    repo: str
+    number: u64
+    event: str = "COMMENT"
+    body: str = ""
+    token: str = ""
+}
+
+@derive(std.Json)
+struct McpCreateIssueArgs {
+    owner: str
+    repo: str
+    title: str
+    body: str = ""
+    labels: Vec<str> = []
+    token: str = ""
+}
+
+@derive(std.Json)
+struct McpReviewPayload {
+    event: str
+    body: str
+}
+
+@derive(std.Json)
+struct McpIssuePayload {
+    title: str
+    body: str
+    labels: Vec<str>
+}
+
+priv fn resolve_mcp_github_token(explicit: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    if !explicit.trim().is_empty() {
+        return .Some(explicit.trim())
+    }
+    if std.sys.Env.var("GITHUB_TOKEN") is .Some(t) {
+        if !t.trim().is_empty() { return .Some(t.trim()) }
+    }
+    if std.sys.Env.var("GH_TOKEN") is .Some(t) {
+        if !t.trim().is_empty() { return .Some(t.trim()) }
+    }
+    let gh = probe_gh_cli_token_blood()
+    if gh.ok {
+        if gh.token is .Some(t) {
+            if !t.trim().is_empty() {
+                return .Some(t.trim())
+            }
+        }
+    }
+    .None
+}
+
 priv fn mcp_tool_catalog() -> Vec<McpToolDef> {
     [
         McpToolDef {
@@ -79,13 +141,28 @@ priv fn mcp_tool_catalog() -> Vec<McpToolDef> {
             description: "Read cached Git-It repository bookmarks from GitHelm's Blood SQLite store.",
             inputSchema: McpToolSchema {},
         },
+        McpToolDef {
+            name: "githelm_pr_diff",
+            description: "Fetch a GitHub Pull Request's changed files and unified diff patches (owner, repo, number).",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_pr_review",
+            description: "Submit a GitHub Pull Request review (APPROVE, COMMENT, or REQUEST_CHANGES) with body text.",
+            inputSchema: McpToolSchema {},
+        },
+        McpToolDef {
+            name: "githelm_create_issue",
+            description: "Create a new GitHub Issue in owner/repo with title, optional body, and optional labels.",
+            inputSchema: McpToolSchema {},
+        },
     ]
 }
 
 priv fn mcp_call_tool(
     name: str,
     args_json: str,
-) -> McpToolCallResult needs { std.sys.Fs, std.sys.Process } {
+) -> McpToolCallResult needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeHttp } {
     let text_res: Result<str, str> = match name {
         "githelm_workspace_status" => {
             match try std.json.decode<ScanRequest>(args_json) {
@@ -130,6 +207,81 @@ priv fn mcp_call_tool(
                 }
             }
         }
+        "githelm_pr_diff" => {
+            match try std.json.decode<McpPrDiffArgs>(args_json) {
+                .Ok(req) => {
+                    if req.owner.trim().is_empty() || req.repo.trim().is_empty() || req.number == 0 {
+                        .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"number\": 123}")
+                    } else {
+                        let tok = resolve_mcp_github_token(req.token)
+                        let res = github_api_call_blood(GitHubApiRequest {
+                            method: "GET",
+                            path_or_url: "/repos/${req.owner}/${req.repo}/pulls/${req.number}/files?per_page=50",
+                            token: tok,
+                        })
+                        if res.ok { .Ok(res.body) } else { .Err("GitHub API ${res.status}: ${res.error}") }
+                    }
+                }
+                .Err(_) => .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"number\": 123}")
+            }
+        }
+        "githelm_pr_review" => {
+            match try std.json.decode<McpPrReviewArgs>(args_json) {
+                .Ok(req) => {
+                    if req.owner.trim().is_empty() || req.repo.trim().is_empty() || req.number == 0 {
+                        .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"number\": 123, \"event\": \"COMMENT\", \"body\": \"...\"}")
+                    } else {
+                        let tok = resolve_mcp_github_token(req.token)
+                        if tok.is_none() {
+                            .Err("GitHub token required (pass token, set GITHUB_TOKEN, or sign in with gh CLI)")
+                        } else {
+                            let ev_up = match std.text.ascii_lower_str(req.event.trim()) {
+                                "approve" => "APPROVE"
+                                "request_changes" => "REQUEST_CHANGES"
+                                _ => "COMMENT"
+                            }
+                            let payload = std.json.encode(McpReviewPayload { event: ev_up, body: req.body.clone() })
+                            let res = github_api_call_blood(GitHubApiRequest {
+                                method: "POST",
+                                path_or_url: "/repos/${req.owner}/${req.repo}/pulls/${req.number}/reviews",
+                                token: tok,
+                                body_json: .Some(payload),
+                            })
+                            if res.ok { .Ok(res.body) } else { .Err("GitHub API ${res.status}: ${res.error}") }
+                        }
+                    }
+                }
+                .Err(_) => .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"number\": 123, \"event\": \"COMMENT\", \"body\": \"...\"}")
+            }
+        }
+        "githelm_create_issue" => {
+            match try std.json.decode<McpCreateIssueArgs>(args_json) {
+                .Ok(req) => {
+                    if req.owner.trim().is_empty() || req.repo.trim().is_empty() || req.title.trim().is_empty() {
+                        .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"title\": \"...\", \"body\": \"...\"}")
+                    } else {
+                        let tok = resolve_mcp_github_token(req.token)
+                        if tok.is_none() {
+                            .Err("GitHub token required (pass token, set GITHUB_TOKEN, or sign in with gh CLI)")
+                        } else {
+                            let payload = std.json.encode(McpIssuePayload {
+                                title: req.title.clone(),
+                                body: req.body.clone(),
+                                labels: req.labels.clone(),
+                            })
+                            let res = github_api_call_blood(GitHubApiRequest {
+                                method: "POST",
+                                path_or_url: "/repos/${req.owner}/${req.repo}/issues",
+                                token: tok,
+                                body_json: .Some(payload),
+                            })
+                            if res.ok { .Ok(res.body) } else { .Err("GitHub API ${res.status}: ${res.error}") }
+                        }
+                    }
+                }
+                .Err(_) => .Err("expected {\"owner\": \"...\", \"repo\": \"...\", \"title\": \"...\"}")
+            }
+        }
         _ => .Err("unknown MCP tool '$name'")
     }
 
@@ -148,7 +300,7 @@ priv fn mcp_call_tool(
 /// Processes a single JSON-RPC 2.0 MCP message line and returns an optional response line.
 pub fn handle_mcp_message_blood(
     raw_line: str,
-) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeHttp } {
     let trimmed = raw_line.trim()
     if trimmed.is_empty() {
         return .None
@@ -221,7 +373,7 @@ pub fn handle_mcp_message_blood(
 }
 
 /// Runs the native stdio MCP server loop (`githelm-engine mcp`).
-pub fn run_mcp_stdio_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_mcp_stdio_loop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, NativeHttp } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.bytes.Bytes.with_capacity(4096)
 

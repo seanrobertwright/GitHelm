@@ -199,3 +199,135 @@ pub async fn save_widget_layout(
     let _ = state.cache.put_meta("widgets", &layout_json);
     Ok(())
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpAgentStatus {
+    pub id: String,
+    pub label: String,
+    pub config_path: String,
+    pub registered: bool,
+    pub binary_path: String,
+}
+
+fn mcp_config_path_for(target: &str) -> Result<std::path::PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())?;
+    match target {
+        "claude" => Ok(home.join(".claude.json")),
+        "codex" => Ok(home.join(".codex").join("config.toml")),
+        "agy" => Ok(home.join(".gemini").join("antigravity").join("mcp_config.json")),
+        _ => Err(format!("Unsupported MCP target '{target}'")),
+    }
+}
+
+fn is_mcp_registered(target: &str, path: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    if target == "codex" {
+        return text.contains("[mcp_servers.githelm]");
+    }
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("mcpServers")?.get("githelm").cloned())
+        .is_some()
+}
+
+#[tauri::command]
+pub async fn get_mcp_agent_status() -> Result<Vec<McpAgentStatus>, String> {
+    let bin = blood_engine::locate_blood_engine_binary()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "githelm-engine".to_string());
+    let targets = [
+        ("claude", "Claude Code"),
+        ("codex", "OpenAI Codex"),
+        ("agy", "Google Antigravity"),
+    ];
+    let mut out = Vec::new();
+    for (id, label) in targets {
+        let path = mcp_config_path_for(id)?;
+        out.push(McpAgentStatus {
+            id: id.to_string(),
+            label: label.to_string(),
+            config_path: path.to_string_lossy().to_string(),
+            registered: is_mcp_registered(id, &path),
+            binary_path: bin.clone(),
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn register_mcp_agent(target: String) -> Result<McpAgentStatus, String> {
+    let path = mcp_config_path_for(&target)?;
+    let bin = blood_engine::locate_blood_engine_binary()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "githelm-engine".to_string());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {e}"))?;
+    }
+
+    if target == "codex" {
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let escaped_bin = bin.replace('\\', "\\\\").replace('"', "\\\"");
+        let block = format!(
+            "\n[mcp_servers.githelm]\ncommand = \"{escaped_bin}\"\nargs = [\"mcp\"]\n"
+        );
+        let updated = if let Some(start) = existing.find("[mcp_servers.githelm]") {
+            let after_header = start + "[mcp_servers.githelm]".len();
+            let next_section = existing[after_header..]
+                .find("\n[")
+                .map(|rel| after_header + rel)
+                .unwrap_or(existing.len());
+            format!(
+                "{}{}{}",
+                existing[..start].trim_end(),
+                block,
+                existing[next_section..].trim_start_matches('\n')
+            )
+        } else {
+            format!("{}{}", existing.trim_end(), block)
+        };
+        std::fs::write(&path, updated).map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    } else {
+        let mut root: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !root.is_object() {
+            root = serde_json::json!({});
+        }
+        let servers = root
+            .as_object_mut()
+            .unwrap()
+            .entry("mcpServers".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !servers.is_object() {
+            *servers = serde_json::json!({});
+        }
+        servers.as_object_mut().unwrap().insert(
+            "githelm".to_string(),
+            serde_json::json!({
+                "command": bin,
+                "args": ["mcp"]
+            }),
+        );
+        let formatted = serde_json::to_string_pretty(&root)
+            .map_err(|e| format!("Failed serializing MCP config: {e}"))?;
+        std::fs::write(&path, formatted)
+            .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    }
+
+    let label = match target.as_str() {
+        "claude" => "Claude Code".to_string(),
+        "codex" => "OpenAI Codex".to_string(),
+        "agy" => "Google Antigravity".to_string(),
+        _ => target.clone(),
+    };
+    Ok(McpAgentStatus {
+        id: target,
+        label,
+        config_path: path.to_string_lossy().to_string(),
+        registered: true,
+        binary_path: bin,
+    })
+}

@@ -92,6 +92,14 @@ export interface EngineTelemetry {
   active_ai_provider: string;
 }
 
+export interface McpAgentStatus {
+  id: string;
+  label: string;
+  config_path: string;
+  registered: boolean;
+  binary_path: string;
+}
+
 export interface AppSettings {
   workspace_roots: string[];
   git_it_owner: string;
