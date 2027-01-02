@@ -1,0 +1,167 @@
+namespace githelm_engine
+
+/// One filesystem change emitted by `githelm-engine watch` (`pkg/watch`).
+@derive(std.Json, Eq, Show)
+pub struct WatchEventDto {
+    pub path: str
+    pub kind: str
+}
+
+/// NDJSON line emitted by `githelm-engine watch` whenever watched roots change.
+@derive(std.Json, Eq, Show)
+pub struct WatchBatchDto {
+    pub ok: bool
+    pub engine: str
+    pub ready: bool = false
+    pub watched_roots: u64 = 0
+    pub overflowed: bool = false
+    pub events: Vec<WatchEventDto> = []
+}
+
+priv fn watch_kind_label(k: watch.Kind) -> str {
+    match k {
+        .Create => "create"
+        .Update => "update"
+        .Delete => "delete"
+    }
+}
+
+/// Builds the default GitHelm `watch.Config` ignoring heavy build/dependency directories.
+pub fn githelm_watch_config(coalesce_ms: u64) -> watch.Config {
+    let win = if coalesce_ms == 0 { 250u64 } else { coalesce_ms }
+    watch.Config {
+        ignore: [
+            "node_modules",
+            "target",
+            "dist",
+            "build",
+            ".venv",
+            "venv",
+            "__pycache__",
+            ".blood",
+            ".next",
+        ],
+        coalesce_ms: win,
+        gitignore: true,
+    }
+}
+
+/// Runs the cross-platform live filesystem watcher (`githelm-engine watch [--once] [--coalesce-ms N] <roots...>`).
+pub fn run_watch_loop_blood(
+    args: Vec<str>,
+) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let once = false
+    let coalesce_ms: u64 = 250
+    let roots: Vec<str> = []
+
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--once" {
+            once = true
+        } else if arg == "--coalesce-ms" && (i + 1) < args.len() {
+            i += 1
+            coalesce_ms = (try std.num.parse_u64(args[i].clone())).ok() ?? 250
+        } else {
+            roots.push(arg)
+        }
+        i += 1
+    }
+
+    if roots.is_empty() {
+        write_json_line(std.json.encode(WatchBatchDto {
+            ok: false,
+            engine: ENGINE_VERSION,
+            ready: false,
+            watched_roots: 0,
+        }))?
+        return 2
+    }
+
+    let cfg = githelm_watch_config(coalesce_ms)
+    let w = watch.Watch.open(move cfg)?
+    let attached: u64 = 0
+    for r in roots {
+        if w.attach(r).is_some() {
+            attached += 1
+        }
+    }
+
+    let run_res = try {
+        write_json_line(std.json.encode(WatchBatchDto {
+            ok: true,
+            engine: ENGINE_VERSION,
+            ready: true,
+            watched_roots: attached,
+        }))?
+
+        let events: Vec<watch.Event> = Vec.with_capacity(64)
+        let overflows: Vec<watch.Overflow> = Vec.with_capacity(8)
+
+        if once {
+            let _ = w.next_batch(mut events, 20u64)?
+            let ov = w.take_overflow(mut overflows)
+            let dtos: Vec<WatchEventDto> = []
+            for ev in events {
+                dtos.push(WatchEventDto {
+                    path: ev.path.clone(),
+                    kind: watch_kind_label(ev.kind),
+                })
+            }
+            write_json_line(std.json.encode(WatchBatchDto {
+                ok: true,
+                engine: ENGINE_VERSION,
+                ready: false,
+                watched_roots: attached,
+                overflowed: ov > 0,
+                events: dtos,
+            }))?
+        } else {
+            loop {
+                events.clear()
+                overflows.clear()
+                let count = w.next_batch(mut events, 1000u64)?
+                let ov = w.take_overflow(mut overflows)
+                if count > 0 || ov > 0 {
+                    let dtos: Vec<WatchEventDto> = []
+                    for ev in events {
+                        dtos.push(WatchEventDto {
+                            path: ev.path.clone(),
+                            kind: watch_kind_label(ev.kind),
+                        })
+                    }
+                    write_json_line(std.json.encode(WatchBatchDto {
+                        ok: true,
+                        engine: ENGINE_VERSION,
+                        ready: false,
+                        watched_roots: attached,
+                        overflowed: ov > 0,
+                        events: dtos,
+                    }))?
+                }
+            }
+        }
+    }
+
+    w.close()
+    run_res?
+    0
+}
+
+test "watch config and dto serialization" {
+    let cfg = githelm_watch_config(0)
+    assert cfg.coalesce_ms == 250u64
+    assert cfg.gitignore
+    assert cfg.ignore.contains("node_modules")
+    assert cfg.ignore.contains("target")
+
+    let json = std.json.encode(WatchBatchDto {
+        ok: true,
+        engine: ENGINE_VERSION,
+        ready: true,
+        watched_roots: 2,
+        events: [WatchEventDto { path: "src/App.tsx", kind: watch_kind_label(.Update) }],
+    })
+    assert json.contains("\"ready\":true")
+    assert json.contains("\"kind\":\"update\"")
+}

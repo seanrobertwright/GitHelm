@@ -565,13 +565,14 @@ priv fn run_serve_loop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     0
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Dpapi, SealedBox, NativeHttp } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cmd = if args.get_view(0) is .Some(v) { v.to_owned() } else { "health" }
 
     match cmd {
         "serve" => run_serve_loop()?
         "mcp" => run_mcp_stdio_loop()?
         "tui" => run_tui_blood(args)?
+        "watch" => run_watch_loop_blood(args)?
         "rebase-seq" => {
             let src = if args.get_view(1) is .Some(v) { v.to_owned() } else { return 2 }
             let dst = if args.get_view(2) is .Some(v) { v.to_owned() } else { return 2 }
@@ -613,7 +614,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
 /// Entry point for the GitHelm native Blood core engine.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, Dpapi, SealedBox, NativeHttp } {
         try {
             let args = std.os.args()
             dispatch(args)?

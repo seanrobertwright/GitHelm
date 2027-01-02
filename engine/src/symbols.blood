@@ -9,7 +9,7 @@ pub struct SymbolQuery {
     pub max_depth: u64 = 6
 }
 
-/// One extracted code symbol (fn/struct/enum/trait/class/interface/type/def/func).
+/// One extracted code symbol (fn/struct/enum/trait/class/interface/type/def/func/method).
 @derive(std.Json, Eq, Show)
 pub struct SymbolHit {
     pub repo_name: str
@@ -19,6 +19,7 @@ pub struct SymbolHit {
     pub kind: str
     pub name: str
     pub signature: str
+    pub container: str = ""
 }
 
 /// Full JSON response from `githelm-engine symbols`.
@@ -63,13 +64,113 @@ priv fn read_ident_at(s: str, start: u64) -> str {
     if i > beg { s[beg..i].clone() } else { "" }
 }
 
+priv fn read_qualified_ident_at(s: str, start: u64) -> str {
+    let i = start
+    while i < s.len() && s.byte(i) == ' ' {
+        i += 1
+    }
+    let beg = i
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '_'
+            || b == '.'
+        if ok {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i > beg { s[beg..i].clone() } else { "" }
+}
+
+priv fn extract_go_receiver_method(rest: str) -> Option<(str, str)> {
+    // Matches: func (r *Repo) Status(...)
+    if !rest.starts_with("func (") {
+        return .None
+    }
+    let close_pos = (try rest.find(")")).ok() ?? 0
+    if close_pos <= 6 || close_pos + 1 >= rest.len() {
+        return .None
+    }
+    let recv_raw = rest[6..close_pos].trim()
+    let recv_parts = recv_raw.split(" ")
+    let recv_type = if recv_parts.len() >= 2 {
+        recv_parts[recv_parts.len() - 1].replace("*", "").trim()
+    } else {
+        recv_raw.replace("*", "").trim()
+    }
+    let name = read_ident_at(rest, close_pos + 1)
+    if name.is_empty() {
+        return .None
+    }
+    if recv_type.is_empty() {
+        .Some(("fn", name))
+    } else {
+        .Some(("method", "$recv_type.$name"))
+    }
+}
+
+priv fn extract_impl_container(t: str) -> Option<str> {
+    if !t.starts_with("impl ") && !t.starts_with("impl<") {
+        return .None
+    }
+    let after = if t.starts_with("impl<") {
+        let gt = (try t.find(">")).ok() ?? 0
+        if gt == 0 || gt + 1 >= t.len() { return .None }
+        t[(gt + 1)..t.len()].trim()
+    } else {
+        t[5..t.len()].trim()
+    }
+    let target = if (try after.find(" for ")).ok() is .Some(for_pos) {
+        after[(for_pos + 5)..after.len()].trim()
+    } else {
+        after
+    }
+    let name = read_ident_at(target, 0)
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+priv fn count_brace_delta(line: str) -> i64 {
+    let delta: i64 = 0
+    let in_str = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if !in_str && b == '/' && i + 1 < line.len() && line.byte(i + 1) == '/' {
+            break
+        }
+        if in_str {
+            if b == '\\' && i + 1 < line.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                in_str = false
+            }
+        } else if b == '"' || b == '\'' || b == '`' {
+            in_str = true
+            quote = b
+        } else if b == '{' {
+            delta += 1
+        } else if b == '}' {
+            delta -= 1
+        }
+        i += 1
+    }
+    delta
+}
+
 priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
     let t = line.trim()
-    if t.is_empty() || t.starts_with("//") || t.starts_with("#") || t.starts_with("*") {
+    if t.is_empty() || t.starts_with("//") || t.starts_with("#") || t.starts_with("*") || t.starts_with("/*") {
         return .None
     }
 
-    // Strip common visibility/export prefixes
+    // Strip common visibility/export/modifier prefixes
     let rest = if t.starts_with("export default ") {
         t[15..t.len()].clone()
     } else if t.starts_with("export async ") {
@@ -78,10 +179,16 @@ priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
         t[7..t.len()].clone()
     } else if t.starts_with("pub async ") {
         t[10..t.len()].clone()
+    } else if t.starts_with("pub linear ") {
+        t[11..t.len()].clone()
     } else if t.starts_with("pub ") {
         t[4..t.len()].clone()
+    } else if t.starts_with("priv linear ") {
+        t[12..t.len()].clone()
     } else if t.starts_with("priv ") {
         t[5..t.len()].clone()
+    } else if t.starts_with("linear ") {
+        t[7..t.len()].clone()
     } else if t.starts_with("async ") {
         t[6..t.len()].clone()
     } else {
@@ -89,7 +196,7 @@ priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
     }
 
     if rest.starts_with("fn ") {
-        let name = read_ident_at(rest, 3)
+        let name = read_qualified_ident_at(rest, 3)
         if !name.is_empty() { return .Some(("fn", name)) }
     } else if rest.starts_with("function ") {
         let name = read_ident_at(rest, 9)
@@ -97,6 +204,10 @@ priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
     } else if rest.starts_with("def ") {
         let name = read_ident_at(rest, 4)
         if !name.is_empty() { return .Some(("fn", name)) }
+    } else if rest.starts_with("func (") {
+        if extract_go_receiver_method(rest) is .Some(pair) {
+            return .Some(pair)
+        }
     } else if rest.starts_with("func ") {
         let name = read_ident_at(rest, 5)
         if !name.is_empty() { return .Some(("fn", name)) }
@@ -126,7 +237,10 @@ priv fn extract_symbol_from_line(line: str) -> Option<(str, str)> {
         if !name.is_empty() { return .Some(("layer", name)) }
     } else if rest.starts_with("const ") {
         let name = read_ident_at(rest, 6)
-        if !name.is_empty() { return .Some(("const", name)) }
+        if !name.is_empty() {
+            let kind = if rest.contains("=>") { "fn" } else { "const" }
+            return .Some((kind, name))
+        }
     } else if rest.starts_with("mod ") {
         let name = read_ident_at(rest, 4)
         if !name.is_empty() { return .Some(("mod", name)) }
@@ -149,6 +263,11 @@ priv struct SymCfg {
     max_depth: u64
 }
 
+priv struct ScopeFrame {
+    name: str
+    brace_depth: i64
+}
+
 priv fn scan_file_symbols(
     scope: GrepScope,
     rel_path: str,
@@ -157,27 +276,110 @@ priv fn scan_file_symbols(
     mut hits: Vec<SymbolHit>,
 ) {
     let line_no: u64 = 1
+    let in_block_comment = false
+    let brace_depth: i64 = 0
+    let frames: Vec<ScopeFrame> = []
+
     for line in text.lines() {
         if hits.len() >= cfg.cap {
             break
         }
-        if extract_symbol_from_line(line) is .Some((kind, name)) {
+        let t = line.trim()
+        if in_block_comment {
+            if t.contains("*/") {
+                in_block_comment = false
+            }
+            line_no += 1
+            continue
+        }
+        if t.starts_with("/*") && !t.contains("*/") {
+            in_block_comment = true
+            line_no += 1
+            continue
+        }
+
+        let current_container = if frames.is_empty() {
+            ""
+        } else {
+            frames[frames.len() - 1].name.clone()
+        }
+
+        let pushed_scope: Option<str> = .None
+        if extract_impl_container(t) is .Some(impl_name) {
+            pushed_scope = .Some(impl_name)
+        } else if extract_symbol_from_line(line) is .Some((kind, name)) {
+            let final_kind = if kind == "fn" && !current_container.is_empty() {
+                "method"
+            } else {
+                kind.clone()
+            }
+            let display_match = if !current_container.is_empty() {
+                "$current_container::$name"
+            } else {
+                name.clone()
+            }
             let matches = cfg.needle.is_empty()
                 || std.text.ascii_lower_str(name).contains(cfg.needle)
+                || std.text.ascii_lower_str(display_match).contains(cfg.needle)
             if matches {
                 hits.push(SymbolHit {
                     repo_name: scope.repo_name.clone(),
                     repo_path: scope.repo_path.clone(),
                     rel_path: rel_path.clone(),
                     line_number: line_no,
-                    kind,
-                    name,
+                    kind: final_kind,
+                    name: name.clone(),
                     signature: trim_snippet(line),
+                    container: current_container.clone(),
                 })
             }
+            if kind == "class" || kind == "trait" || kind == "service" || kind == "layer" {
+                pushed_scope = .Some(name)
+            }
         }
+
+        let delta = count_brace_delta(line)
+        if pushed_scope is .Some(sc_name) && delta > 0 {
+            frames.push(ScopeFrame { name: sc_name, brace_depth: brace_depth + 1 })
+        }
+        brace_depth += delta
+        if brace_depth < 0 {
+            brace_depth = 0
+        }
+        while !frames.is_empty() && brace_depth < frames[frames.len() - 1].brace_depth {
+            let _ = (try frames.pop()).ok()
+        }
+
         line_no += 1
     }
+}
+
+/// Extracts scope-aware symbols directly from source text (used by tests & single-file outline).
+priv fn extract_symbols_from_text_blood(text: str, query: str, limit: u64) -> Vec<SymbolHit> {
+    let hits: Vec<SymbolHit> = []
+    let scope = GrepScope { repo_name: "mem", repo_path: "." }
+    let cfg = SymCfg {
+        needle: std.text.ascii_lower_str(query.trim()),
+        cap: if limit == 0 { 40 } else { limit },
+        max_depth: 1,
+    }
+    scan_file_symbols(scope, "mem.src", text, cfg, mut hits)
+    hits
+}
+
+test "scope-aware symbol extraction tracks impl/class containers, arrow fns, and Go receivers" {
+    let src = "/* pub fn ignored_comment() {} */\nimpl AppState {\n    pub fn upsert_account(&self) {}\n}\nexport const buildDeck = (x: number) => x\nfunc (r *Repo) Status() string { return \"\" }\npub linear struct Watch {}\n"
+    let hits = extract_symbols_from_text_blood(src, "", 20)
+    assert hits.len() == 4
+    assert hits[0].name == "upsert_account"
+    assert hits[0].kind == "method"
+    assert hits[0].container == "AppState"
+    assert hits[1].name == "buildDeck"
+    assert hits[1].kind == "fn"
+    assert hits[2].name == "Repo.Status"
+    assert hits[2].kind == "method"
+    assert hits[3].name == "Watch"
+    assert hits[3].kind == "struct"
 }
 
 priv fn walk_symbol_dir(

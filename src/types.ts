@@ -605,6 +605,7 @@ export interface LocalSymbolHit {
   kind: string;
   name: string;
   signature: string;
+  container?: string;
 }
 
 export interface LocalSymbolSearchResponse {
