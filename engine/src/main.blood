@@ -477,6 +477,25 @@ pub fn handle_engine_command(cmd: str, payload: str) -> str needs { std.sys.Env,
                 seen_count: seen_count,
             })
         }
+        "base64-encode" => {
+            let bytes = std.bytes.of_str(payload)
+            std.json.encode(SanitizeFilenameResponse {
+                ok: true,
+                engine: ENGINE_VERSION,
+                filename: std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard),
+            })
+        }
+        "base64-decode" => {
+            let cleaned = strip_ascii_ws(payload)
+            let bytes = std.bytes.of_str(cleaned)
+            match try std.enc.base64_decode_vec(bytes.view_of(), std.enc.Base64.Standard) {
+                .Ok(raw) => match try std.text.from_utf8_slice(raw.view_of()) {
+                    .Ok(s) => std.json.encode(SanitizeFilenameResponse { ok: true, engine: ENGINE_VERSION, filename: s })
+                    .Err(_) => std.json.encode(ErrorReport { ok: false, error: "invalid_utf8" })
+                }
+                .Err(_) => std.json.encode(ErrorReport { ok: false, error: "invalid_base64" })
+            }
+        }
         _ => {
             let err = ErrorReport {
                 ok: false,
