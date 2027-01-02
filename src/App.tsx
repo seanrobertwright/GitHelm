@@ -40,6 +40,7 @@ import {
   GlobalWorkQueueView,
 } from './components/views/DirectoryViews';
 import { SettingsView } from './components/views/SettingsView';
+import { OrgProjectsView } from './components/views/OrgProjectsView';
 
 const DEFAULT_WIDGETS: BriefingWidgetConfig[] = [
   { id: 'local', title: 'Continue Local Work', visible: true },
@@ -358,6 +359,7 @@ export default function App() {
       home: 'Morning Briefing',
       inbox: 'Smart Inbox',
       repos: 'Cloud Repos',
+      org: 'Orgs & Projects',
       local: 'Local Workshop',
       'git-it': 'Git-It Hits',
       prs: 'Pull Requests',
@@ -614,6 +616,14 @@ export default function App() {
               await api.archiveNotification(threadId);
               setNotifications((prev) => prev.filter((n) => n.id !== threadId));
             }}
+            onOpenSignIn={() => setAuthModalOpen(true)}
+          />
+        );
+      case 'org':
+        return (
+          <OrgProjectsView
+            signedIn={Boolean(activeAccount)}
+            onOpenRepo={(fn, section) => openRepoTab(fn, section ?? 'code')}
             onOpenSignIn={() => setAuthModalOpen(true)}
           />
         );

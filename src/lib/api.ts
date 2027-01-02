@@ -867,4 +867,14 @@ export const api = {
       'register_mcp_agent',
       { target },
     ),
+  listMyOrgsAndProjects: () =>
+    call<import('../types').MyOrgsAndProjectsBundle>('list_my_orgs_and_projects'),
+  getOrgCommandBundle: (orgLogin: string) =>
+    call<import('../types').OrgCommandBundle>('get_org_command_bundle', { orgLogin }),
+  getProjectV2Board: (ownerLogin: string, ownerKind: string, projectNumber: number) =>
+    call<import('../types').ProjectV2Board>('get_project_v2_board', {
+      ownerLogin,
+      ownerKind,
+      projectNumber,
+    }),
 };

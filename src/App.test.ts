@@ -18,6 +18,7 @@ import { isValidReleaseTag } from './components/views/ReleaseStudioView';
 import { getDismissReasonsForSource } from './components/views/SecurityTriageView';
 import { isValidActionsKeyName } from './components/views/SecretsVariablesView';
 import { parseTopicList, summarizeWorkspaceAudit } from './components/views/BatchOpsPanel';
+import { groupProjectItemsByStatus } from './components/views/OrgProjectsView';
 import {
   findFirstErrorLineIndex,
   formatBytes,
@@ -145,6 +146,7 @@ describe('resolveNavigationChord', () => {
     expect(resolveNavigationChord('l')).toBe('local');
     expect(resolveNavigationChord('b')).toBe('git-it');
     expect(resolveNavigationChord('r')).toBe('repos');
+    expect(resolveNavigationChord('o')).toBe('org');
     expect(resolveNavigationChord('P')).toBe('prs');
     expect(resolveNavigationChord('e')).toBe('explore');
     expect(resolveNavigationChord('g')).toBe('gists');
@@ -455,5 +457,40 @@ describe('Wave 8.1 CI Job Log ANSI & Actions URL helpers', () => {
     await expect(api.batchUpdateGithubTopics(['o/r'], ['rust'], [])).rejects.toThrow(
       'Tauri runtime required for batch_update_github_topics',
     );
+  });
+});
+
+describe('Wave 12.3 Org & Projects v2 helpers', () => {
+  it('groups Project v2 items by status columns and appends unmapped statuses', () => {
+    const grouped = groupProjectItemsByStatus(
+      ['Todo', 'In Progress', 'Done'],
+      [
+        {
+          id: '1',
+          title: 'Ship Wave 12',
+          status: 'In Progress',
+          kind: 'ISSUE',
+          number: 42,
+          url: '',
+          repo_full_name: 'sean/GitHelm',
+          assignees: ['sean'],
+          updated_at: '',
+        },
+        {
+          id: '2',
+          title: 'Unassigned draft',
+          status: '',
+          kind: 'DRAFT_ISSUE',
+          number: null,
+          url: '',
+          repo_full_name: '',
+          assignees: [],
+          updated_at: '',
+        },
+      ],
+    );
+    expect(grouped.map((c) => c.status)).toEqual(['Todo', 'In Progress', 'Done', 'No Status']);
+    expect(grouped[1].items).toHaveLength(1);
+    expect(grouped[3].items).toHaveLength(1);
   });
 });
